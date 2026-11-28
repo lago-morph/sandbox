@@ -1,0 +1,44 @@
+{
+  "capturedAt": "2026-11-28T03:22:28Z",
+  "source": "Sessionize public API, GET https://sessionize.com/api/v2/<code>/view/All",
+  "feeds": {
+    "main": {
+      "file": "feeds/main.json",
+      "url": "https://sessionize.com/api/v2/svi82w6c/view/All",
+      "bytes": 1988191,
+      "sha256": "b068d70d23f6d7b9f16775f726623939ef779bae72a0e66172e2ef8e064ff586"
+    },
+    "colocated": {
+      "file": "feeds/colocated.json",
+      "url": "https://sessionize.com/api/v2/ayajbd6b/view/All",
+      "bytes": 797795,
+      "sha256": "f417351e3216babb3e5f0f9445595e4820ed0fdcef0bc3d5ad2a24715911bfad"
+    },
+    "maintainer": {
+      "file": "feeds/maintainer.json",
+      "url": "https://sessionize.com/api/v2/qtujim6y/view/All",
+      "bytes": 119059,
+      "sha256": "918a6daf6fe405fe0cb009cda533973821fb19bfb38bc1673598c248677d9bd2"
+    },
+    "sponsor": {
+      "file": "feeds/sponsor.json",
+      "url": "https://sessionize.com/api/v2/etvmcsmr/view/All",
+      "bytes": 33565,
+      "sha256": "16f1b8d10ef24573a1c9a783e9ffe69d16828bf50189d39153769b57cc441eff"
+    }
+  },
+  "expected": {
+    "expected/golden.json": {
+      "bytes": 5856,
+      "sha256": "1bb0a37505437339e1beddb8fea2010e12b96c4bf046b74a2b10e202254a59d8"
+    },
+    "expected/sessions.normalized.json": {
+      "bytes": 1347253,
+      "sha256": "4ede131e58a52ba3bf3f98e249c9d679e06be426400075c2a5a2a88a3a5a4a80"
+    },
+    "expected/layout-reference.json": {
+      "bytes": 1105,
+      "sha256": "1b2a8d63901c853c79bcf1df27811b319af87f18fe85a80ec4171179eabc687e"
+    }
+  }
+}
