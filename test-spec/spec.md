@@ -948,12 +948,12 @@ State-changing API requests, `POST /auth/signin` and `POST /auth/register` requi
 
 ### 12.1 Configuration surface
 
-The implementation MUST read the following settings from its platform's normal configuration mechanism (environment variables, a secret store, or a config file outside the repository). The names below are canonical. If a platform cannot use these exact names, the builder documents the mapping in `HANDOFF.md`.
+The implementation MUST read the following settings from its normal configuration mechanism, which the implementer chooses and which lives outside the repository. The names below are canonical. If a platform cannot use these exact names, the builder documents the mapping in `HANDOFF.md`.
 
 | Name | Secret? | Required | Meaning |
 |---|---|---|---|
 | `PLANNER_PUBLIC_ORIGIN` | no | yes | Public origin, for example `https://planner.example.com`. Used for the Origin check and export URLs. |
-| `PLANNER_TOKEN_SECRET` | **yes** | no: **generated automatically** (§12.3) | Token signing key, at least 32 random bytes. Lives in the platform's secret store. Normally never set by hand; an operator MAY pre-set it. |
+| `PLANNER_TOKEN_SECRET` | **yes** | no: **generated automatically** (§12.3) | Token signing key, at least 32 random bytes. Lives in the app's secret store. Normally never set by hand; an operator MAY pre-set it. |
 | `PLANNER_ADMIN_USERS` | no | no | Comma-separated usernames allowed to see `/admin` |
 | `PLANNER_FEED_BASE_URL` | no | no | Default `https://sessionize.com/api/v2`. Point it at a static server hosting `testdata/feeds` to run against the frozen data. |
 | `PLANNER_NOTICES` | no | no | JSON array of notice definitions (§4.6) |
@@ -966,8 +966,8 @@ The implementation MUST read the following settings from its platform's normal c
 1. **`.env.example`** (or the platform equivalent) listing every name above with placeholders and no real values.
 2. **`HANDOFF.md`**, which states:
    - how to deploy or start the application on its target platform with one command;
-   - where and how to set the non-secret settings (for example `export` in a shell, `wrangler.toml` vars, app settings, AWS SSM, a `.env` file outside git);
-   - where the generated token signing key is stored, and how to **rotate** it (delete it and restart or redeploy, §12.3);
+   - where and how to set the non-secret settings;
+   - what the app's secret store is, and how to **rotate** the token signing key (delete it and restart or redeploy, §12.3);
    - how to reset the store to empty (for repeatable runs), and whether the reset also removes users and selections;
    - how to point the app at the frozen feeds (`PLANNER_FEED_BASE_URL`) and how to serve them;
    - how to trigger the scheduled refresh manually;
@@ -979,7 +979,7 @@ The implementation MUST read the following settings from its platform's normal c
 
 **Intent:** a fresh deployment just works, with no secret for anyone to generate, paste or leak. Restarts and redeploys keep the same key, so people stay signed in and download links keep working. Rotation is one documented action.
 
-**Where it lives.** Under the name `PLANNER_TOKEN_SECRET` in the platform's **secret store**: for example Cloudflare Workers secrets, AWS Secrets Manager or SSM SecureString, Azure Key Vault, GCP Secret Manager, or Kubernetes Secrets. For a laptop or local deployment it lives in a file outside the repository, readable only by the app's user (mode `0600`), at a path that `HANDOFF.md` documents.
+**Where it lives.** Under the name `PLANNER_TOKEN_SECRET` in **the app's secret store**. The implementer chooses what the secret store is. It MUST be outside the repository, persistent across restarts and redeploys, and readable only by the application and its operators. `HANDOFF.md` says what it is.
 
 **On every deploy or start:**
 1. **The key exists and is at least 32 bytes:** use it.
@@ -996,7 +996,7 @@ The implementation MUST read the following settings from its platform's normal c
 
 **Secrecy.** The key is never logged, returned by any endpoint, written into the store's normal data, or committed.
 
-**Tests.** Component tests MAY inject a fixed key directly into the token service. Local mode uses the same create-if-absent logic as production, with a file-based store.
+**Tests.** Component tests MAY inject a fixed key directly into the token service. Local mode uses the same create-if-absent logic as production, against whatever secret store the implementer chose for local runs.
 
 ### 12.4 Evaluator responsibilities (for information)
 
