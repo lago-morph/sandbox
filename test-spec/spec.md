@@ -383,7 +383,7 @@ sign(type, claims, ttlSeconds) -> token string
 verify(type, token) -> claims | null
 ```
 
-- A token carries at least `typ` and `exp` (seconds since epoch) plus claims. It is integrity-protected with a server secret (`PLANNER_TOKEN_SECRET`), for example `base64url(json) "." base64url(HMAC-SHA256)`. Any scheme with equivalent integrity is allowed.
+- A token carries at least `typ` and `exp` (seconds since epoch) plus claims. It is integrity-protected with the server's token signing key (`PLANNER_TOKEN_SECRET`, generated and stored automatically, §12.3), for example `base64url(json) "." base64url(HMAC-SHA256)`. Any scheme with equivalent integrity is allowed.
 - Token alphabet: URL-safe characters only (`[A-Za-z0-9_.-]`), because tokens appear in URL paths.
 - `verify` returns `null` (never throws) when:
   - the token is missing, malformed, has the wrong number of parts or fails base64 decoding;
@@ -944,7 +944,7 @@ State-changing API requests, `POST /auth/signin` and `POST /auth/register` requi
 
 ## 12. Configuration and deployment handoff
 
-**Intent:** the evaluator runs the holdout end-to-end tests against the builder's **deployed** application, with live network connections. The only secret is the token-signing key, which the evaluator supplies at deploy time. Because there is no identity provider, no OAuth registration or test accounts are needed: the evaluator simply invents usernames. The configuration surface and the handoff steps MUST still be explicit and identical across implementations.
+**Intent:** the evaluator runs the holdout end-to-end tests against the builder's **deployed** application, with live network connections. Nobody hands over any secrets. The only secret, the token signing key, is created and stored by the application itself (§12.3). The evaluator never needs it: they get sessions by signing in and download links by pressing the download button, like any user. Because there is no identity provider, no OAuth registration or test accounts are needed either: the evaluator simply invents usernames. The configuration surface and the handoff steps MUST still be explicit and identical across implementations.
 
 ### 12.1 Configuration surface
 
@@ -953,7 +953,7 @@ The implementation MUST read the following settings from its platform's normal c
 | Name | Secret? | Required | Meaning |
 |---|---|---|---|
 | `PLANNER_PUBLIC_ORIGIN` | no | yes | Public origin, for example `https://planner.example.com`. Used for the Origin check and export URLs. |
-| `PLANNER_TOKEN_SECRET` | **yes** | yes | At least 32 random bytes. Signs all tokens. Rotating it signs everyone out and invalidates links. |
+| `PLANNER_TOKEN_SECRET` | **yes** | no: **generated automatically** (§12.3) | Token signing key, at least 32 random bytes. Lives in the platform's secret store. Normally never set by hand; an operator MAY pre-set it. |
 | `PLANNER_ADMIN_USERS` | no | no | Comma-separated usernames allowed to see `/admin` |
 | `PLANNER_FEED_BASE_URL` | no | no | Default `https://sessionize.com/api/v2`. Point it at a static server hosting `testdata/feeds` to run against the frozen data. |
 | `PLANNER_NOTICES` | no | no | JSON array of notice definitions (§4.6) |
@@ -966,17 +966,41 @@ The implementation MUST read the following settings from its platform's normal c
 1. **`.env.example`** (or the platform equivalent) listing every name above with placeholders and no real values.
 2. **`HANDOFF.md`**, which states:
    - how to deploy or start the application on its target platform with one command;
-   - where and how the evaluator supplies `PLANNER_TOKEN_SECRET` and the other settings (for example `export` in a shell, `wrangler secret put`, `az keyvault`, AWS SSM, a `.env` file outside git);
+   - where and how to set the non-secret settings (for example `export` in a shell, `wrangler.toml` vars, app settings, AWS SSM, a `.env` file outside git);
+   - where the generated token signing key is stored, and how to **rotate** it (delete it and restart or redeploy, §12.3);
    - how to reset the store to empty (for repeatable runs), and whether the reset also removes users and selections;
    - how to point the app at the frozen feeds (`PLANNER_FEED_BASE_URL`) and how to serve them;
    - how to trigger the scheduled refresh manually;
    - a readiness check (`GET /healthz`).
-3. **Secrets never in git.** Committed config holds only non-secret defaults. The app MUST fail clearly, naming the missing variable, when `PLANNER_TOKEN_SECRET` is missing at startup or first use. It MUST NOT silently fall back to a default secret.
+3. **Secrets never in git.** Committed config holds only non-secret defaults. There is no built-in or default signing key anywhere in the code or config; the key only ever comes from the secret store (§12.3).
 4. **A local mode** that runs with the frozen feeds and a fixed clock, used by the synthetic end-to-end tests (`synthetic-e2e.md`).
 
-### 12.3 Evaluator responsibilities (for information)
+### 12.3 Token signing key lifecycle
 
-The evaluator provides the deployment target and the token secret, chooses the admin username(s), hosts the frozen feeds for frozen mode, and runs `holdout-e2e.md`.
+**Intent:** a fresh deployment just works, with no secret for anyone to generate, paste or leak. Restarts and redeploys keep the same key, so people stay signed in and download links keep working. Rotation is one documented action.
+
+**Where it lives.** Under the name `PLANNER_TOKEN_SECRET` in the platform's **secret store**: for example Cloudflare Workers secrets, AWS Secrets Manager or SSM SecureString, Azure Key Vault, GCP Secret Manager, or Kubernetes Secrets. For a laptop or local deployment it lives in a file outside the repository, readable only by the app's user (mode `0600`), at a path that `HANDOFF.md` documents.
+
+**On every deploy or start:**
+1. **The key exists and is at least 32 bytes:** use it.
+2. **The key is absent:** generate 32 or more bytes from a cryptographically secure random source, store them in the secret store, then use them. Log one line, `token signing key generated`, but **never** the key.
+3. **The key exists but is shorter than 32 bytes or unreadable:** refuse to start, with an error naming `PLANNER_TOKEN_SECRET`. Don't silently replace it, because that would sign everyone out without anyone deciding to.
+
+**Generation timing.** Generation MAY happen in the deploy step (create-if-absent before the app starts) or in the running app at startup, whichever the platform allows. For example, a platform whose running code can't write secrets uses the deploy step.
+
+**Race safety.** Generation MUST be create-if-absent. If several instances start at once, they all end up using **one** key: after writing, re-read and use whatever the store holds.
+
+**Persistence.** The key survives restarts, redeploys and code updates, and it MUST NOT be regenerated while it exists.
+
+**Rotation.** Delete the key from the secret store (or set a new value), then restart or redeploy. A new key is used. Every session cookie becomes invalid, as does every outstanding download link. Marks and users are unaffected.
+
+**Secrecy.** The key is never logged, returned by any endpoint, written into the store's normal data, or committed.
+
+**Tests.** Component tests MAY inject a fixed key directly into the token service. Local mode uses the same create-if-absent logic as production, with a file-based store.
+
+### 12.4 Evaluator responsibilities (for information)
+
+The evaluator provides the deployment target, chooses the admin username(s), hosts the frozen feeds for frozen mode, and runs `holdout-e2e.md`. The evaluator does **not** create, supply or need the token signing key.
 
 ---
 

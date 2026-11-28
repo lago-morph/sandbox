@@ -10,7 +10,7 @@ It was derived from the original implementation in `../KubeCon/`, minus the emai
 |---|---|---|
 | `spec.md` | builder + evaluator | Intent, domain model, components and interface contracts, HTTP API, error semantics, state machines and algorithms, security, configuration and credentials handoff, process (TDD) |
 | `ui-spec.md` | builder + evaluator | Screens, visual tokens, copy catalogue, interactions, accessibility names and test hooks, screenshot index |
-| `integration-tests.md` | builder | 184 component and integration tests by ID, written first (red → green) |
+| `integration-tests.md` | builder | 192 component and integration tests by ID, written first (red → green) |
 | `synthetic-e2e.md` | builder | 25 whole-system scenarios against frozen feeds, run before handoff |
 | `holdout-e2e.md` | **evaluator only** | Pre-flight checks plus 28 acceptance scenarios against a real deployment, with live and frozen feeds |
 | `testdata/` | both | Frozen real Sessionize feeds plus golden expected outputs and checksums |
@@ -19,7 +19,7 @@ It was derived from the original implementation in `../KubeCon/`, minus the emai
 ## How to use it
 
 1. **Give the builder** everything except `holdout-e2e.md`. The builder works test-first through `integration-tests.md`, then `synthetic-e2e.md`, and delivers the handoff artifacts of spec §12.2 (`.env.example`, `HANDOFF.md`, a local mode with frozen feeds and a fixed clock).
-2. **The evaluator** follows `holdout-e2e.md` Part A: deploy using the builder's `HANDOFF.md`, supply the token secret, pick test usernames, and host `testdata/feeds` for frozen mode. Then the evaluator runs the scenarios and reports PASS, FAIL or BLOCKED per Part C.
+2. **The evaluator** follows `holdout-e2e.md` Part A: deploy using the builder's `HANDOFF.md` (the app creates its own signing key; no secrets are handed over), pick test usernames, and host `testdata/feeds` for frozen mode. Then the evaluator runs the scenarios and reports PASS, FAIL or BLOCKED per Part C.
 
 ## Notes on how this package was produced
 

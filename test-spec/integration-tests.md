@@ -306,6 +306,21 @@ These test the client's state and logic in isolation: a unit or component test i
 | IT-INT-03 | **Export after removal:** in the removed state, A's export includes `1302801` in `notFoundInFeeds` (FEED-SERVER no longer serves it). |
 | IT-INT-04 | **Register → use → usage:** A registers through SIGNIN at T0, loads the app's API calls (`/api/me`, `/api/sessions`, `/api/selections`, `/api/notices`) at T0, then pings at T0+20 min → `stats()` = `{registered:1, engaged:0}` and visits = 2. |
 | IT-INT-05 | **Notice for a returning user across the sign-in flow:** the store has user `alice` with `createdAt` T0-2 d. Notice `since = T0-1 d`. `POST /auth/signin` as `alice` → `GET /api/notices` → `[download-link]` → POST seen → GET → `[]`. |
-| IT-INT-06 | **Token secret rotation:** after restarting with a different `PLANNER_TOKEN_SECRET`, A's old cookie → 401, and an old export link → 410. |
+| IT-INT-06 | **Token secret rotation:** after deleting the key and restarting (a new key is generated), A's old cookie → 401 and an old export link → 410. A's selections are intact after signing in again. |
+
+## 18. Token signing key lifecycle (`IT-KEY`)
+
+Use the implementation's secret-store adapter, pointed at a throwaway store (a temporary directory for the file-based local store, or a test namespace of the platform store).
+
+| ID | Given / When / Then |
+|---|---|
+| IT-KEY-01 | Given an empty secret store, when the app starts, then `PLANNER_TOKEN_SECRET` exists in the store, is at least 32 bytes, the app serves requests, and the log contains `token signing key generated` but not the key. |
+| IT-KEY-02 | Given the store from IT-KEY-01 and a session cookie issued by the first run, when the app restarts, then the key is unchanged (byte-for-byte) and the cookie is still accepted. |
+| IT-KEY-03 | Two empty stores give two different keys (the key is random). |
+| IT-KEY-04 | Given a key of 10 bytes in the store, the app refuses to start, with an error naming `PLANNER_TOKEN_SECRET`, and the stored value is left unchanged. |
+| IT-KEY-05 | Race: given an empty store, start 5 instances (or run 5 concurrent create-if-absent calls). Then the store holds one key, and a cookie issued by any instance is accepted by every other instance. |
+| IT-KEY-06 | For the file-based local store, the key file is created with permissions readable only by its owner (`0600` or the platform equivalent), outside the repository directory. |
+| IT-KEY-07 | Given an operator-set key of 48 bytes, the app uses it unchanged and does not log `generated`. |
+| IT-KEY-08 | The key value appears in no HTTP response, no log line and no file in the repository (grep the captured output and the working tree for it). |
 | IT-INT-07 | **Scheduled refresh vs. API:** a scheduled refresh that adds a session makes it appear in the next `GET /api/sessions`, and `lastImportAt` reflects the refresh time. |
 | IT-INT-08 | **Logout and the export link:** an export link created before sign-out still works until it expires (the token is the credential). |

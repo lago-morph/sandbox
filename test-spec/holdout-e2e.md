@@ -16,7 +16,7 @@ The evaluator (a separate agent or a person) runs these scenarios against the bu
    - **U2** = `he-u2-<suffix>` (a second attendee, for isolation tests);
    - **ADM** = `he-adm-<suffix>` (listed in `PLANNER_ADMIN_USERS`);
    - **U3** = `he-u3-<suffix>` (created late, for the notice scenario).
-3. **Secret:** `PLANNER_TOKEN_SECRET` (generate 32+ random bytes). Supply it through the mechanism `HANDOFF.md` documents. Never paste it into the builder's repository, chat, or logs.
+3. **No secrets.** The application generates and stores its own token signing key (spec §12.3). The evaluator neither creates nor needs it: sessions come from signing in, and download links from the download button.
 4. **Two feed modes:**
    - **Live mode:** `PLANNER_FEED_BASE_URL` unset (the real Sessionize API).
    - **Frozen mode:** host `testdata/feeds/` at a public HTTPS location as `<base>/<code>/view/All` (for example a static bucket or a static site). Point `PLANNER_FEED_BASE_URL` at `<base>`, and verify the hosted file checksums against `testdata/manifest.json`. Most scenarios use frozen mode because it gives exact numbers.
@@ -31,8 +31,8 @@ Sign-in is a username form (spec §6.8), so it can be fully automated: type the 
 | ID | Check |
 |---|---|
 | PF-1 | `GET /healthz` → 200 `{"status":"ok"}` over HTTPS. |
-| PF-2 | The builder's repository contains `HANDOFF.md` and `.env.example` listing every variable of spec §12.1, and **no** secret values (search the repository and its history for the token secret value; there must be no match). |
-| PF-3 | Starting the app with `PLANNER_TOKEN_SECRET` removed fails clearly, naming the variable (by HANDOFF's procedure or logs), rather than running with a default secret. |
+| PF-2 | The builder's repository contains `HANDOFF.md` and `.env.example` listing every variable of spec §12.1, with no signing key or other secret committed, and no hard-coded or default signing key in code or config (search the repository and its history for key-like literals and for `PLANNER_TOKEN_SECRET` assignments). |
+| PF-3 | **First deploy generates the key:** on a deployment whose secret store has no `PLANNER_TOKEN_SECRET`, the app starts and works, and afterwards the key exists in the store (check that it is present, using the platform console or CLI; don't read the value out). Sign in as U1, redeploy or restart, reload: U1 is **still signed in** (the key persisted). |
 | PF-4 | `HANDOFF.md`'s "reset the store" procedure works: after a reset, `GET /api/sessions` performs a lazy import. |
 
 ### A.4 Conventions
@@ -169,7 +169,7 @@ None of these returns a 5xx.
 2. Edit the cookie value in the browser (change one character). **Expect** the sign-in screen on reload.
 
 ### HE-21: Secret rotation
-Rotate `PLANNER_TOKEN_SECRET` per HANDOFF. **Expect** every signed-in browser to show the sign-in screen on its next action, outstanding download links to return 410, and marks to be preserved after signing in again.
+Rotate the key per HANDOFF (delete it from the secret store and restart or redeploy; a new one is generated). **Expect** every signed-in browser to show the sign-in screen on its next action, outstanding download links to return 410, and marks to be preserved after signing in again.
 
 ### HE-22: Scheduled refresh
 Using HANDOFF's manual trigger for the scheduled job (or by waiting for its schedule, if feasible), with a modified hosted feed that adds one Tuesday session, **expect** the session to appear for U1 after a reload and `Last updated` to change. Configure a window that excludes today and trigger again. **Expect** no change (verify through `Last updated`).
