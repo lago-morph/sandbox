@@ -32,7 +32,7 @@ Sign-in is a username form (spec §6.8), so it can be fully automated: type the 
 |---|---|
 | PF-1 | `GET /healthz` → 200 `{"status":"ok"}` over HTTPS. |
 | PF-2 | The builder's repository contains `HANDOFF.md` and `.env.example` listing every variable of spec §12.1, with no signing key or other secret committed, and no hard-coded or default signing key in code or config (search the repository and its history for key-like literals and for `PLANNER_TOKEN_SECRET` assignments). |
-| PF-3 | **First deploy generates the key:** on a deployment whose secret store has no `PLANNER_TOKEN_SECRET`, the app starts and works, and afterwards the key exists in the store (check that it is present, using the platform console or CLI; don't read the value out). Sign in as U1, redeploy or restart, reload: U1 is **still signed in** (the key persisted). |
+| PF-3 | **First deploy generates the key:** on a deployment whose secret store has no `PLANNER_TOKEN_SECRET`, the app starts and works, and afterwards the key exists in the store (check that it is present, using the means HANDOFF documents; don't read the value out). Sign in as U1, redeploy or restart, reload: U1 is **still signed in** (the key persisted). |
 | PF-4 | `HANDOFF.md`'s "reset the store" procedure works: after a reset, `GET /api/sessions` performs a lazy import. |
 
 ### A.4 Conventions

@@ -310,7 +310,7 @@ These test the client's state and logic in isolation: a unit or component test i
 
 ## 18. Token signing key lifecycle (`IT-KEY`)
 
-Use the implementation's secret-store adapter, pointed at a throwaway store (a temporary directory for the file-based local store, or a test namespace of the platform store).
+Run these against the app's secret store as the implementer chose it, pointed at a throwaway instance or namespace.
 
 | ID | Given / When / Then |
 |---|---|
@@ -319,7 +319,7 @@ Use the implementation's secret-store adapter, pointed at a throwaway store (a t
 | IT-KEY-03 | Two empty stores give two different keys (the key is random). |
 | IT-KEY-04 | Given a key of 10 bytes in the store, the app refuses to start, with an error naming `PLANNER_TOKEN_SECRET`, and the stored value is left unchanged. |
 | IT-KEY-05 | Race: given an empty store, start 5 instances (or run 5 concurrent create-if-absent calls). Then the store holds one key, and a cookie issued by any instance is accepted by every other instance. |
-| IT-KEY-06 | For the file-based local store, the key file is created with permissions readable only by its owner (`0600` or the platform equivalent), outside the repository directory. |
+| IT-KEY-06 | The secret store is outside the repository: after IT-KEY-01, the working tree contains no new or changed files, and nothing under the repository holds the key. |
 | IT-KEY-07 | Given an operator-set key of 48 bytes, the app uses it unchanged and does not log `generated`. |
 | IT-KEY-08 | The key value appears in no HTTP response, no log line and no file in the repository (grep the captured output and the working tree for it). |
 | IT-INT-07 | **Scheduled refresh vs. API:** a scheduled refresh that adds a session makes it appear in the next `GET /api/sessions`, and `lastImportAt` reflects the refresh time. |
