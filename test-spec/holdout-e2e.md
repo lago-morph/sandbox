@@ -2,7 +2,7 @@
 
 > **Do not give this file to the implementing agent.** It is the holdout set. The builder sees `spec.md`, `ui-spec.md`, `integration-tests.md`, `synthetic-e2e.md`, `testdata/` and `screenshots/`. The scenarios here deliberately use different sessions, search terms, accounts and paths from the builder-visible scenarios, so that passing them shows the behaviour was implemented, not tuned to known tests.
 
-The evaluator (a separate agent or a person) runs these scenarios against the builder's **deployed** application, with **real** OAuth credentials and **real** network connections. All scenarios are described in words. Automate them with any browser-automation tool, or run them by hand.
+The evaluator (a separate agent or a person) runs these scenarios against the builder's **deployed** application, with **real** network connections (live Sessionize, a real browser, the real store) and the production configuration. All scenarios are described in words. Automate them with any browser-automation tool, or run them by hand.
 
 ---
 
@@ -11,33 +11,27 @@ The evaluator (a separate agent or a person) runs these scenarios against the bu
 ### A.1 What the evaluator provides
 
 1. **A deployment target** matching the builder's `HANDOFF.md` (cloud account, local machine and so on).
-2. **OAuth client(s)** for at least one real provider (Google is the reference). Register the redirect URI `<PLANNER_PUBLIC_ORIGIN>/auth/<id>/callback` exactly as `HANDOFF.md` states.
-3. **Three real accounts** on that provider:
-   - **U1** (an ordinary attendee);
-   - **U2** (a second attendee, for isolation tests);
-   - **ADM** (listed in `PLANNER_ADMIN_USERS`).
-   - Optionally **U3**, not on the allowlist, for the allowlist scenario.
-4. Secrets: `PLANNER_TOKEN_SECRET` (generate 32+ random bytes) and each provider's client secret. Supply them through the mechanism `HANDOFF.md` documents. Never paste them into the builder's repository, chat, or logs.
-5. **Two feed modes:**
+2. **Usernames.** Pick a fresh random suffix per run (for example `k7q`) so runs don't collide:
+   - **U1** = `he-u1-<suffix>` (an ordinary attendee);
+   - **U2** = `he-u2-<suffix>` (a second attendee, for isolation tests);
+   - **ADM** = `he-adm-<suffix>` (listed in `PLANNER_ADMIN_USERS`);
+   - **U3** = `he-u3-<suffix>` (created late, for the notice scenario).
+3. **Secret:** `PLANNER_TOKEN_SECRET` (generate 32+ random bytes). Supply it through the mechanism `HANDOFF.md` documents. Never paste it into the builder's repository, chat, or logs.
+4. **Two feed modes:**
    - **Live mode:** `PLANNER_FEED_BASE_URL` unset (the real Sessionize API).
    - **Frozen mode:** host `testdata/feeds/` at a public HTTPS location as `<base>/<code>/view/All` (for example a static bucket or a static site). Point `PLANNER_FEED_BASE_URL` at `<base>`, and verify the hosted file checksums against `testdata/manifest.json`. Most scenarios use frozen mode because it gives exact numbers.
-6. `PLANNER_ENABLE_TEST_HOOKS` **unset (false)**. The production configuration is under test, and the server uses the real time.
+5. `PLANNER_ENABLE_TEST_HOOKS` **unset (false)**. The production configuration is under test, and the server uses the real time.
 
-### A.2 Signing in with a real provider in automation
+### A.2 Signing in during automation
 
-Real providers often block fully automated sign-in (bot detection, 2-step verification). Use one of:
-- **(preferred)** Sign in **once by hand** per account in a headed browser driven by the automation tool, then save the browser storage state (cookies) and reuse it. The session cookie is valid for 7 days.
-- Use test accounts without 2-step verification, and automate the provider's sign-in form.
-- Have a human complete the provider step while the automation waits.
-
-Scenario HE-02 MUST be done with a genuine provider round trip at least once (not a restored cookie).
+Sign-in is a username form (spec §6.8), so it can be fully automated: type the username, press `Continue`, and press `Create “…”` the first time. Saved browser storage state may be reused across scenarios (the session cookie lasts 7 days). HE-02 MUST go through the full UI flow.
 
 ### A.3 Pre-flight checks (fail fast)
 
 | ID | Check |
 |---|---|
 | PF-1 | `GET /healthz` → 200 `{"status":"ok"}` over HTTPS. |
-| PF-2 | The builder's repository contains `HANDOFF.md` and `.env.example` listing every variable of spec §12.1, and **no** secret values (search the repository and its history for the client secret and token secret values; there must be no match). |
+| PF-2 | The builder's repository contains `HANDOFF.md` and `.env.example` listing every variable of spec §12.1, and **no** secret values (search the repository and its history for the token secret value; there must be no match). |
 | PF-3 | Starting the app with `PLANNER_TOKEN_SECRET` removed fails clearly, naming the variable (by HANDOFF's procedure or logs), rather than running with a default secret. |
 | PF-4 | `HANDOFF.md`'s "reset the store" procedure works: after a reset, `GET /api/sessions` performs a lazy import. |
 
@@ -53,26 +47,29 @@ Scenario HE-02 MUST be done with a genuine provider round trip at least once (no
 ## Part B: Scenarios
 
 ### HE-01: Unauthenticated surface
-1. With no cookies, `GET /`. **Expect** 200, the sign-in screen with one `Sign in with <Display>` button per configured provider, the heading `KubeCon + CloudNativeCon NA 2026`, and the tagline `Salt Lake City, 8 to 12 November.`
+1. With no cookies, `GET /`. **Expect** 200 and the sign-in screen: the heading `KubeCon + CloudNativeCon NA 2026`, the tagline `Salt Lake City, 8 to 12 November.`, the `Username` field, the help text that says no password is needed, and `Continue`.
 2. `GET /api/me`, `/api/sessions` and `/api/selections`, and `POST /api/import` → each 401 `{"error":"unauthorized"}`.
 3. `GET /api/sessions/1269558` → 401 (detail is not public).
 4. Every response above carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, and a CSP whose `script-src` is `'self'` without `unsafe-inline`, and which includes `frame-ancestors 'none'`.
 
-### HE-02: Real sign-in round trip (frozen mode, fresh store)
-1. Press `Sign in with <Display>`. **Expect** a redirect to the real provider's authorize URL containing `code_challenge_method=S256`, a `state` parameter and `redirect_uri=<origin>/auth/<id>/callback`.
-2. Complete the provider's consent as **U1**. **Expect** a return to `/` with U1's email in the header.
-3. Inspect cookies. **Expect** the session cookie to be HttpOnly, Secure and SameSite=Lax, with an expiry about 7 days ahead. No OAuth-state cookie remains (or it has expired).
-4. `GET /api/me` → `userId` of the form `<id>:<provider subject>` and U1's email.
-5. **Expect** the schedule loaded: with the browser clock fixed at `2026-11-11T18:00:00Z`, `Wed 11` is active and shows `207 sessions`.
+### HE-02: Username sign-in round trip (frozen mode, fresh store)
+1. Type U1 with a **typo** (swap two letters) and press `Continue`. **Expect** `There's no user called “<typo>” yet.`, `Create it, or go back if that was a typo?`, and the buttons `Create “<typo>”` and `Back`.
+2. Press `Back`. **Expect** the typo still in the field, focused. Correct it to U1 **in upper case** and press Enter. **Expect** the Create step showing U1 in **lower case**. Press `Create “…”`.
+3. **Expect** the app, with U1 (lower case) in the header.
+4. Inspect cookies. **Expect** the session cookie to be HttpOnly, Secure and SameSite=Lax, with an expiry about 7 days ahead.
+5. `GET /api/me` → `{"userId":"<U1>","username":"<U1>"}`.
+6. **Expect** the schedule loaded: with the browser clock fixed at `2026-11-11T18:00:00Z`, `Wed 11` is active and shows `207 sessions`.
+7. As ADM (through `/admin`, after HE-17's sign-in), **expect** `Registered users` to count U1 but not the typo, which was never created.
 
-### HE-03: Sign-in failure paths with the real provider
-1. Start sign-in and **cancel or deny** on the provider's consent screen. **Expect** the `Sign-in problem` page with a message that starts `Sign-in with <Display> was cancelled or did not complete` and a `Try again` button.
-2. Start sign-in, copy the callback URL the provider redirects to, and replay it a second time. **Expect** a `Sign-in problem` page (`The sign-in request expired or did not match. Please try again.` or a token exchange failure), not a second session.
-3. Call `/auth/<id>/callback?code=x&state=y` directly with no state cookie → 400 with `The sign-in request expired or did not match. Please try again.`
-4. `GET /auth/<id>/login?next=https://example.org/` and complete sign-in → you land on the app's `/`, never on example.org.
+### HE-03: Sign-in edge cases
+1. Sign out, then sign in as `  ` + U1 + `  ` (surrounding spaces). **Expect** to go straight into the app (no Create step), with U1's state.
+2. Try `he u1` (inner space), `x` (too short), a 40-character name, `-abc` and `ünïcode` → each shows the inline error `Use 2–32 letters, digits, dots, dashes or underscores, starting with a letter or digit.` and creates nothing.
+3. With `curl`: `POST /auth/signin` with a valid JSON body but no `Origin` → 403. With `Origin: https://evil.example` → 403. With the correct Origin and an unknown name → 200 `{"status":"unknown",…}` and **no** `Set-Cookie`.
+4. Open `/?next=https://example.org/` and sign in → you stay on the app, never on example.org.
+5. Race: in two browser profiles, reach the Create step for the same new name, then press Create in both within a second. **Expect** both to end up signed in as the same single user.
 
-### HE-04: Allowlist (if a second provider or configuration is available)
-Configure the provider with `ACCESS=allowlist` and `PLANNER_ALLOWED_EMAILS` = U1's email. **U1** signs in successfully. **U3** gets 403 `Your <Display> account is not allowed to use this planner.` Restore `open` afterwards.
+### HE-04: Two devices, one username
+Sign in as U1 on a phone emulation and on a desktop profile. Mark a session on one. **Expect** the mark on the other after a reload. Sign in as `HE-U1-<suffix>` (different case) on a third profile. **Expect** the same marks.
 
 ### HE-05: Day totals and ordering on frozen data
 As U1, check each day's count: Sun 44, Mon 292, Tue 193, Wed 207, Thu 121. With `All days` on, `857 sessions`. **Expect** the first card on Thu 12 to be the earliest Thursday session, and every card's times to be identical to the corresponding `startsAt` and `endsAt` substrings in `sessions.normalized.json` (spot-check 10 random sessions per day).
@@ -90,7 +87,7 @@ As U1 with `All days`:
 2. Tick `Keynote Sessions` and `📚 Tutorials`. **Expect** the list to show only those tracks on Thursday, the button `Tracks (2)`, and an unchanged visual anchor (the card that was at mid-screen keeps its position within one card height).
 3. Switch to Sun 8. **Expect** 44 sessions (the filter is not applied) and no Tracks button. Switch to Tue 10. **Expect** only Keynote Sessions and Tutorials sessions.
 4. Close the browser completely, reopen, and sign in from the saved state. **Expect** `Tracks (2)` remembered on this device.
-5. Sign in as U1 in a **different browser profile**. **Expect** `Tracks` with nothing selected (the filter is per device, not per account).
+5. Sign in as U1 in a **different browser profile**. **Expect** `Tracks` with nothing selected (the filter is per device, not per user).
 
 ### HE-08: Marking, cross-device sync and isolation
 1. As U1 (device 1), favorite the Thursday sessions `Closing Remarks` (or any keynote) plus two overlapping Thursday breakout sessions of your choice, and mark one Wednesday session interested.
@@ -140,14 +137,14 @@ As U1 in the browser, switch the browser to offline mode and tap a favorite togg
 1. Configure `PLANNER_NOTICES` with one notice whose `since` is **now + 10 minutes**, with id `he-notice`, title `What's new`, and text `Holdout notice text.` (Redeploy if required.)
 2. Ensure U1 has used the app before (from the earlier scenarios). After `since` has passed, U1 opens the app. **Expect** the notice card with that text and `Got it`.
 3. Reload. **Expect** no notice. Open on device 2. **Expect** no notice.
-4. A brand-new account (U3, or U2 if it never used the app before `since`) **does not** see it.
+4. U3, created **after** `since`, **does not** see it.
 5. Reconfigure with `until` in the past. Nobody sees it.
 
 ### HE-17: Admin and usage statistics
-1. As ADM, open `/admin` with no cookie. **Expect** `Sign in required`. Sign in from there. **Expect** to return to `/admin` with `Usage`, `Registered users` and `Used the app 3 or more times`.
-2. **Expect** `Registered users` ≥ the number of distinct accounts used so far (U1, U2, ADM, …), and the `As of` time equal to the current conference time (±1 min).
+1. Open `/admin` with no cookie. **Expect** `Sign in required` and a `Sign in` button. Press it and sign in as ADM (create it). **Expect** to land on `/admin` with `Usage`, `Registered users` and `Used the app 3 or more times`.
+2. **Expect** `Registered users` ≥ the number of usernames created so far (U1, U2, ADM, …), and the `As of` time equal to the current conference time (±1 min).
 3. As U1, `/admin` → 403 `Admin access required`.
-4. **Visit counting (long-running, optional tier):** with a fresh account, use the app, wait 16 minutes and use it again (scroll), then wait 16 minutes and use it again. **Expect** `Used the app 3 or more times` to increase by 1. Uses less than 15 minutes apart do not count.
+4. **Visit counting (long-running, optional tier):** with a fresh username, use the app, wait 16 minutes and use it again (scroll), then wait 16 minutes and use it again. **Expect** `Used the app 3 or more times` to increase by 1. Uses less than 15 minutes apart do not count.
 
 ### HE-18: CSRF and cross-origin protection on the deployment
 1. From a page on a different HTTPS origin (any static host), run `fetch('<origin>/api/selections/1302801', {method:'PUT', credentials:'include', body:'{"status":"favorite"}'})` while U1 is signed in to the app in the same browser. **Expect** that the mark is not created (verify through U1's UI).
@@ -168,7 +165,7 @@ With U1's cookie and the correct Origin:
 None of these returns a 5xx.
 
 ### HE-20: Session lifetime and sign-out
-1. U1 signs out. **Expect** the sign-in screen, and `/api/me` with the old cookie value replayed by `curl`: if it still verifies, that is acceptable only until expiry. Record the behaviour. Required: the browser cookie is removed.
+1. U1 signs out. **Expect** the sign-in screen and the browser cookie removed. Replaying the old cookie value with `curl` may still work until it expires (sessions are stateless tokens); record the behaviour.
 2. Edit the cookie value in the browser (change one character). **Expect** the sign-in screen on reload.
 
 ### HE-21: Secret rotation
@@ -183,10 +180,10 @@ Using HANDOFF's manual trigger for the scheduled job (or by waiting for its sche
 3. Typing in search with `All days` on updates the list in < 100 ms per keystroke on a mid-range emulated CPU (4× slowdown), measured with the browser's performance tools.
 
 ### HE-24: Accessibility audit
-Run an automated accessibility checker (for example axe) on Browse, My schedule, the detail sheet, the Tracks sheet, the download sheet and the sign-in screen. **Expect** no "critical" violations. Spot-check that the toggles expose `aria-pressed`, the sheets are dialogs with accessible names, and every icon-only button has a name (`Download my sessions`, `Copy link`, `Close`).
+Run an automated accessibility checker (for example axe) on Browse, My schedule, the detail sheet, the Tracks sheet, the download sheet, and the sign-in screen in both states (form and Create/Back), including its error state. **Expect** no "critical" violations. Spot-check that the toggles expose `aria-pressed`, the sheets are dialogs with accessible names, and every icon-only button has a name (`Download my sessions`, `Copy link`, `Close`).
 
 ### HE-25: Visual fidelity review
-Reproduce the states of screenshots `01, 02, 03, 06, 07, 09, 10, 11, 12, 13, 17, 19, 20, 21, 23` on the deployment (same viewport and browser clock; marks set as in the reference). Compare them side by side with the references. Pass if a reviewer judges each one "same design": same structure, order, copy, colours and states, and similar proportions. Pixel equality is not required. Record the differences found.
+Reproduce the states of screenshots `01, 01b, 01c, 02, 03, 06, 07, 09, 10, 11, 12, 13, 17, 19, 20, 21, 23` on the deployment (same viewport and browser clock; marks set as in the reference). Compare them side by side with the references. Pass if a reviewer judges each one "same design": same structure, order, copy, colours and states, and similar proportions. Pixel equality is not required. Record the differences found.
 
 ### HE-26: Content safety with hostile data (frozen-mode host)
 Upload a modified `main.json` in which one session has the title `<script>alert(1)</script>`, a description containing `<img src=x onerror=alert(2)>`, a Presentation Slides answer `javascript:alert(3)`, and a speaker company `"><b>x</b>`. Refresh. **Expect** all of it shown as literal text, no script execution, and no Slides link for that session. Restore the file.
@@ -201,7 +198,7 @@ On a 320 px wide viewport: no horizontal scrolling on Browse, My schedule or any
 
 ## Part C: Reporting
 
-For each PF and HE item, record `PASS`, `FAIL` (with evidence) or `BLOCKED` (with the reason, for example a provider limitation). A run passes acceptance when:
+For each PF and HE item, record `PASS`, `FAIL` (with evidence) or `BLOCKED` (with the reason, for example a platform limitation). A run passes acceptance when:
 - all PF checks pass;
-- HE-01 to HE-03, HE-05 to HE-11, HE-13 to HE-16, HE-17 steps 1–3, HE-18, HE-19, HE-21, HE-26 and HE-27 pass;
+- HE-01 to HE-11, HE-13 to HE-16, HE-17 steps 1–3, HE-18, HE-19, HE-21, HE-26 and HE-27 pass;
 - the remaining items pass, or are BLOCKED with a reason that is not an implementation defect.

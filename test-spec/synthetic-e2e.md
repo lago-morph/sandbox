@@ -1,6 +1,6 @@
 # Conference Planner: Synthetic End-to-End Scenarios (builder-run)
 
-Companion to `spec.md` and `ui-spec.md`. These scenarios exercise the **whole system** (real server, real store, real client in a real browser) with only the external services faked. They prove that the units work together **before** the evaluator runs the separate holdout acceptance suite with real credentials.
+Companion to `spec.md` and `ui-spec.md`. These scenarios exercise the **whole system** (real server, real store, real client in a real browser) with only the schedule feeds served from frozen data. They prove that the units work together **before** the evaluator runs the separate holdout acceptance suite against a real deployment.
 
 The scenarios are described in words. The builder automates them with any browser-automation tool (Playwright, Selenium, Cypress, WebDriver and so on), adds them to the test suite under their IDs (`SE-01` …), and, following spec §14, writes each one before the feature it covers is finished.
 
@@ -10,21 +10,21 @@ The scenarios are described in words. The builder automates them with any browse
 
 - The application runs locally in its **local mode** (spec §12.2 item 4):
   - `PLANNER_FEED_BASE_URL` points at a local static server hosting `testdata/feeds/` at `/<code>/view/All`. This is FEED-SERVER from `integration-tests.md`; some scenarios use its failure switches.
-  - One identity provider, `fake` (display name `Fake`), backed by a local fake OIDC server. Its authorize page shows a simple form where the test chooses the `sub` and `email` to sign in as, or the provider auto-approves a preset identity. It can also be told to return `error=access_denied`.
+  - Sign-in is the built-in username flow (spec §6.8); nothing is faked.
   - A fresh, empty store at the start of each scenario unless the scenario says otherwise.
-  - `PLANNER_ADMIN_USERS=fake:admin@example.com`.
+  - `PLANNER_ADMIN_USERS=admin`.
   - `PLANNER_NOTICES` is set per scenario (default: no notices).
 - The browser is a mobile emulation (390×844, touch). It runs with the **browser clock fixed** at Tue 10 Nov 2026 10:00 conference time (`2026-11-10T17:00:00Z`) unless stated. Server test hooks are enabled, with `PLANNER_TEST_NOW` set to the same instant where server time matters.
 - Elements are located by role and accessible name, or by the `data-testid` hooks in ui-spec §U15.
-- "Sign in as X" means: open `/`, press `Sign in with Fake`, complete the fake provider with `sub` X and email `X@example.com`, and land back on `/`.
+- "Sign in as X" means: open `/`, type X into `Username`, press `Continue`, and, if the Create/Back step appears, press `Create “X”`. The test then lands in the app. "Sign in" without a name means "sign in as `alice`".
 
 ---
 
 ## SE-01: First visit, sign-in and first load
 
-1. Open `/` with no cookies. **Expect** the sign-in screen: the heading `KubeCon + CloudNativeCon NA 2026`, the tagline, and exactly one button `Sign in with Fake`. The app sections are not visible.
-2. Press `Sign in with Fake` and complete it as `alice`.
-3. **Expect** to be back on `/`, with the header showing `alice@example.com` and `Sign out`, and the download button visible.
+1. Open `/` with no cookies. **Expect** the sign-in screen: the heading `KubeCon + CloudNativeCon NA 2026`, the tagline, the focused `Username` field, the help text, and the `Continue` button. The app sections are not visible.
+2. Type `Alice` and press Enter. **Expect** the Create/Back step reading `There's no user called “alice” yet.`, with `Create “alice”` focused.
+3. Press `Create “alice”`. **Expect** the app, with the header showing `alice` and `Sign out`, and the download button visible.
 4. **Expect** the `Tue 10` tab active, `Browse` active, the count line `193 sessions`, and the first card's time `07:30–18:00` (Registration). The footer shows `Times: Salt Lake City (MST)` and `Last updated Tue 10:00`.
 5. **Expect** the feed server to have received exactly one request per feed (the lazy first import).
 
@@ -124,7 +124,7 @@ The scenarios are described in words. The builder automates them with any browse
 
 ## SE-14: "What's new" for returning users only
 
-1. Configure a notice `{id:"n1", since:"2026-11-10T16:00:00Z", title:"What's new", text:"Try the download link."}`. Seed the store so that `fake:bob` has a usage record with firstSeen `2026-11-09T12:00:00Z`.
+1. Configure a notice `{id:"n1", since:"2026-11-10T16:00:00Z", title:"What's new", text:"Try the download link."}`. Seed the store so that user `bob` exists with `createdAt` `2026-11-09T12:00:00Z`.
 2. Sign in as `bob`. **Expect** a notice card showing `What's new`, `Try the download link.` and a `Got it` button. Tap `Got it`. **Expect** it hidden.
 3. Reload. **Expect** no notice.
 4. In a new browser context, sign in as `bob` again (second device). **Expect** no notice.
@@ -142,17 +142,23 @@ The scenarios are described in words. The builder automates them with any browse
 1. Sign in as `alice`, then tap `Sign out`. **Expect** the sign-in screen. Navigating back to `/` still shows the sign-in screen.
 2. Sign in again, then delete the session cookie in the automation tool and tap a favorite toggle. **Expect** the sign-in screen and no toast.
 
-## SE-17: Sign-in failures
+## SE-17: Username sign-in flow
 
-1. Make the fake provider return `error=access_denied`. **Expect** the page `Sign-in problem` with `Sign-in with Fake was cancelled or did not complete (access_denied).` and a `Try again` button that returns to the sign-in screen.
-2. Set provider `fake` to `allowlist` with `PLANNER_ALLOWED_EMAILS=alice@example.com`. Sign in as `mallory`. **Expect** 403 `Your Fake account is not allowed to use this planner.` Sign in as `alice`. **Expect** success.
-3. Start a login, wait 11 minutes (advance the server clock), then complete it. **Expect** `The sign-in request expired or did not match. Please try again.`
+1. Fresh store. Type `alcie` (a typo) and press `Continue`. **Expect** `There's no user called “alcie” yet.` with `Create “alcie”` and `Back`.
+2. Press `Back`. **Expect** the form again with `alcie` still in the field, focused and selected. Type `alice` (replacing the selection) and press `Continue`. **Expect** the Create/Back step for `alice`. Press `Create “alice”`. **Expect** the app.
+3. Verify through the store or `/admin` that **no** user `alcie` was created.
+4. Sign out. Type ` ALICE ` and press `Continue`. **Expect** to go straight into the app with no Create step, the header showing `alice`, and alice's marks present.
+5. Sign out. Type `alice smith` and press `Continue`. **Expect** the inline error `Use 2–32 letters, digits, dots, dashes or underscores, starting with a letter or digit.`, the field marked invalid, and no request creating a user. Type `a` → same error. Type `alice@example.com` → same error.
+6. Make `/auth/signin` fail at the network level (the automation tool aborts it). Press `Continue`. **Expect** `Could not sign in. Check your connection and try again.` and the form still usable.
+7. In context 1, reach the Create step for `dave` without pressing Create. In context 2, sign in as `dave` (creating it). Back in context 1, press `Create “dave”`. **Expect** to enter the app as `dave` (register is idempotent) and to see context 2's marks for dave.
+8. Double-tap `Continue` quickly. **Expect** exactly one `/auth/signin` request (the button is disabled while busy).
 
 ## SE-18: Admin page
 
-1. Open `/admin` with no cookie. **Expect** `Sign in required` with a `Sign in with Fake` button. Complete sign-in as `admin`. **Expect** to land on `/admin` (the `next` round trip) and see `Usage`, `Registered users` and `Used the app 3 or more times`.
+1. Open `/admin` with no cookie. **Expect** `Sign in required` with a `Sign in` button. Press it. **Expect** the sign-in screen at `/?next=/admin`. Sign in as `admin` (create it). **Expect** to land on `/admin` (the `next` round trip) and see `Usage`, `Registered users` and `Used the app 3 or more times`.
 2. Sign in as `alice` and open `/admin`. **Expect** HTTP 403 and `Admin access required`.
-3. With `alice` and `admin` both having used the app, **expect** `Registered users` = 2.
+3. With only `alice` and `admin` created, **expect** `Registered users` = 2.
+4. Open `/?next=https://evil.test` and sign in as `alice`. **Expect** to stay on the planner.
 
 ## SE-19: Visit counting through the UI
 

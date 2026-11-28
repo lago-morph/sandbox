@@ -2,8 +2,8 @@
 
 Companion to `spec.md`. This document is **normative** for layout, visual language, copy, interaction, accessibility names and test hooks. Section references such as §9.3 point to `spec.md`.
 
-**How to read the screenshots.** `screenshots/` holds reference captures of the original application, taken on an emulated iPhone 13 (390×844 CSS px, device scale factor 3) unless the name says `desktop`. The browser clock was fixed at Tue 10 Nov 2026 10:00 conference time. They show what "look similar" means. Where a screenshot and this text disagree, **the text wins**. Known differences:
-- Sign-in buttons: the screenshots show two providers (`Google`, `Cloudflare`). A clone shows one button per configured provider.
+**How to read the screenshots.** Apart from the three sign-in mockups (`01`, `01b`, `01c`), `screenshots/` holds reference captures of the original application, taken on an emulated iPhone 13 (390×844 CSS px, device scale factor 3) unless the name says `desktop`. The browser clock was fixed at Tue 10 Nov 2026 10:00 conference time. They show what "look similar" means. Where a screenshot and this text disagree, **the text wins**. Known differences:
+- Sign-in: the original app used OAuth providers. This spec replaces them with a username form (§U3). `01-sign-in.png`, `01b-sign-in-invalid-username.png` and `01c-sign-in-create-or-back.png` are **mockups** of the new flow, built with the original stylesheet; they are not captures.
 - `24-admin-forbidden.png` shows the original provider-specific wording. The new wording is in §U12.
 - The original header also had a bell button for email summaries. That feature is out of scope, and the bell was hidden in the captures.
 - "Last updated" times and export link times in the captures reflect when they were taken.
@@ -46,13 +46,13 @@ Companion to `spec.md`. This document is **normative** for layout, visual langua
 
 ## U2. Page frame (signed in)
 
-Screenshots: `02`, `03`, `11`, `17`.
+Screenshots: `02`, `03`, `11`, `17`. The captures show an email address in the header; a clone shows the username.
 
 1. **Top bar** (not sticky): dark header, 8 px × 12 px padding.
    - Left: brand `KubeCon NA 2026 planner`, semibold.
    - Right, in order:
      - a download icon button (box with an up arrow; accessible name `Download my sessions`; tooltip the same);
-     - the user's email, ellipsized, at most 45% of viewport width; `Signed in` if the email is empty;
+     - the username, ellipsized, at most 45% of viewport width;
      - the link `Sign out` (amber `#fbbf24`) → `/auth/logout`.
 2. **Sticky navigation** (sticks to the top on scroll; `--bg` background; bottom border):
    - **View tabs:** two equal-width buttons, `Browse` and `My schedule <badge>` (badge per §9.5, for example `My schedule 6★ 3✓`). The active tab is semibold with a 3 px `--accent` bottom border.
@@ -68,13 +68,30 @@ While Booting (§9.1), only the brand is visible.
 
 ## U3. Sign-in screen
 
-Screenshot: `01-sign-in.png`.
+Screenshots (mockups): `01-sign-in.png`, `01b-sign-in-invalid-username.png`, `01c-sign-in-create-or-back.png`. Behaviour: spec §6.8 and §9.8.
 
-Centered column, max width 480 px, about 15% from the top:
-- top bar with only the brand;
+Centered column, max width 480 px, about 15% from the top. The top bar shows only the brand. Then:
 - heading (h1) `KubeCon + CloudNativeCon NA 2026`;
 - paragraph `Salt Lake City, 8 to 12 November.`;
-- a vertical stack (max width 320 px, 12 px gap) of large primary (accent) buttons, one per configured provider in `PLANNER_PROVIDERS` order: `Sign in with <DisplayName>`, each linking to `/auth/<id>/login`.
+- then one of two states, in a left-aligned column at most 320 px wide.
+
+**Form state** (`01`):
+- the label `Username` (semibold), bound to the input;
+- a text input: 44 px tall, 17 px text, with autocapitalization, autocorrection and spellcheck off and `autocomplete="username"`. It gets focus when the screen appears;
+- an inline error line (red `--conflict`, 13 px, `role="alert"`), shown only after a rejected attempt. While it shows, the input has a red border and `aria-invalid="true"` (`01b`);
+- the muted help text `No password needed. Use the same username on every device to see your marks. Don't use your email or real name.`;
+- a large primary button `Continue` (full column width). The form submits on the button or on Enter.
+
+**Confirm state** (`01c`), shown when the username does not exist:
+- the bold line `There's no user called “<normalized username>” yet.`;
+- the line `Create it, or go back if that was a typo?`;
+- a large primary button `Create “<normalized username>”`, which gets focus and also responds to Enter;
+- a large secondary button `Back`. It returns to the Form state with the typed text still in the field, focused and selected, so a typo can be fixed at once;
+- an error line below the buttons (same style as above), shown only if creation fails.
+
+**While a request is in flight**, the pressed button is disabled.
+
+---
 
 ---
 
@@ -210,12 +227,8 @@ A floating card (not modal), fixed 64 px from the top with 12 px side margins, m
 Screenshot: `23-admin-usage-page.png` (the usage page). These pages are server-rendered, with the same stylesheet and centered column.
 
 - **Usage (admin):** h1 `Usage`. A two-column stats list: `Registered users` → `<n>` and `Used the app 3 or more times` → `<n>` (numbers bold, 24 px, right-aligned). Then the muted text `A user is registered once they have signed in. A new use is counted when they are active more than 15 minutes after their previous activity. As of <Wkd HH:MM> Salt Lake City time.` Then the button `Back to the planner` → `/`. Page `<title>`: `KubeCon planner admin`.
-- **Sign-in required** (not signed in): h1 `Sign in required`, text `Sign in to see usage statistics.`, then one primary button per provider `Sign in with <DisplayName>` → `/auth/<id>/login?next=/admin`.
+- **Sign-in required** (not signed in): h1 `Sign in required`, text `Sign in to see usage statistics.`, then a primary button `Sign in` → `/?next=/admin`. After signing in there, the user lands on `/admin` (spec §6.8.8).
 - **Forbidden** (signed in, not an admin; HTTP 403): h1 `Admin access required`, text `The usage page is only available to the planner's administrators.`, button `Back to the planner` → `/`.
-
-## U13. Sign-in problem page
-
-Screenshot: `22-sign-in-error-page.png`. Spec §8.4.
 
 ---
 
@@ -225,8 +238,9 @@ Screenshot: `22-sign-in-error-page.png`. Spec §8.4.
 |---|---|
 | Brand | `KubeCon NA 2026 planner` |
 | Document title | `KubeCon Planner` |
-| Sign-in | `KubeCon + CloudNativeCon NA 2026` · `Salt Lake City, 8 to 12 November.` · `Sign in with <Display>` |
-| Header | `Download my sessions` (accessible name) · `Signed in` (no email) · `Sign out` |
+| Sign-in | `KubeCon + CloudNativeCon NA 2026` · `Salt Lake City, 8 to 12 November.` · `Username` · `No password needed. Use the same username on every device to see your marks. Don't use your email or real name.` · `Continue` · `There's no user called “<name>” yet.` · `Create it, or go back if that was a typo?` · `Create “<name>”` · `Back` · `Use 2–32 letters, digits, dots, dashes or underscores, starting with a letter or digit.` · `Could not sign in. Check your connection and try again.` |
+| Header | `Download my sessions` (accessible name) · `<username>` · `Sign out` |
+| Admin | `Usage` · `Registered users` · `Used the app 3 or more times` · `Sign in required` · `Sign in to see usage statistics.` · `Sign in` · `Admin access required` · `The usage page is only available to the planner's administrators.` · `Back to the planner` |
 | View tabs | `Browse` · `My schedule` + badge |
 | Controls | `Search title, speaker, company` · `All days` · `All tracks` · `All co-located events` |
 | Count line | `<n> sessions` · `1 session` · `Loading schedule…` · `Could not load the schedule: <err>` |
@@ -251,6 +265,9 @@ End-to-end tests (synthetic and holdout) locate elements **by role and accessibl
 
 | Element | Role | Accessible name |
 |---|---|---|
+| Username field | textbox | `Username` |
+| Continue / Create / Back | button | `Continue`; `Create “<name>”`; `Back` |
+| Sign-in error | alert | — |
 | View tabs | button (or tab) | `Browse`; `My schedule …` (the name starts with `My schedule`) |
 | Day tabs | button (or tab) | `Sun 8`, `Mon 9`, `Tue 10`, `Wed 11`, `Thu 12`. The active one exposes `aria-pressed="true"` or `aria-selected="true"`. |
 | Search | searchbox | `Search title, speaker, company` (placeholder or label) |
@@ -277,6 +294,8 @@ End-to-end tests (synthetic and holdout) locate elements **by role and accessibl
 
 | Hook | On | Extra attributes |
 |---|---|---|
+| `signin-error` | the inline sign-in error line | — |
+| `header-username` | the username in the header | — |
 | `session-card` | each Browse card | `data-session-id`, `data-mark` = `none` \| `favorite` \| `interested` |
 | `session-open` | the tappable body of a card | — |
 | `session-count` | count line | — |
@@ -297,7 +316,9 @@ End-to-end tests (synthetic and holdout) locate elements **by role and accessibl
 
 | File | Shows |
 |---|---|
-| `01-sign-in.png` | Sign-in screen |
+| `01-sign-in.png` | **Mockup:** sign-in form with a username typed |
+| `01b-sign-in-invalid-username.png` | **Mockup:** invalid username (`alice smith`) with the inline error |
+| `01c-sign-in-create-or-back.png` | **Mockup:** unknown username (`alcie`, a typo): Create or Back |
 | `02-browse-default-tuesday.png` | Signed in, default day Tue 10 (browser clock = Tuesday), no marks, Tracks FAB |
 | `03-browse-marked-favorite-and-interested.png` | Favorite card (orange) and interested card (green), toggles on, badge `6★ 3✓`, slides dots |
 | `04-browse-search-all-days.png` | Search `opentelemetry` with All days: day-prefixed times, count |
@@ -316,7 +337,6 @@ End-to-end tests (synthetic and holdout) locate elements **by role and accessibl
 | `17-desktop-browse.png`, `18-desktop-my-schedule.png` | 1280 px desktop |
 | `19-dark-browse.png`, `20-dark-my-schedule.png` | Dark mode |
 | `21-whats-new-notice.png` | Notice card for a returning user |
-| `22-sign-in-error-page.png` | Sign-in problem page (`access_denied`) |
 | `23-admin-usage-page.png` | Admin usage page |
 | `24-admin-forbidden.png` | Original forbidden page (wording superseded by §U12) |
 | `25-download-link-expired.png` | 410 JSON for an invalid or expired download link |

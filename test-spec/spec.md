@@ -12,7 +12,7 @@ The companion documents are:
 | `ui-spec.md` | Screens, visual language, copy, interactions, accessibility and test hooks, reference screenshots | Yes |
 | `integration-tests.md` | Component and integration test catalogue (to be written first, red → green) | Yes |
 | `synthetic-e2e.md` | End-to-end scenarios the builder runs against the whole system with fakes | Yes |
-| `holdout-e2e.md` | Acceptance scenarios run by a separate evaluator with real credentials | **No** (evaluator only) |
+| `holdout-e2e.md` | Acceptance scenarios run by a separate evaluator against a real deployment | **No** (evaluator only) |
 | `testdata/` | Frozen real schedule feeds and golden expected outputs | Yes |
 | `screenshots/` | Reference screenshots of the original application | Yes |
 
@@ -51,7 +51,7 @@ A large conference (here: KubeCon + CloudNativeCon North America 2026, Salt Lake
    - **Favorite (★)**: "I plan to attend". These sessions make up *My schedule*.
    - **Interested (✓)**: "I want to watch the recording or read the slides later".
 4. *My schedule*: a per-day time grid of favorites that makes **conflicts** (overlaps) obvious.
-5. Marks are stored on the server under the signed-in identity, so they follow the user across devices.
+5. Marks are stored on the server under a **username**, so they follow the user across devices. Signing in is just typing the username: no password and no identity provider (§6.8).
 6. A shareable short-lived **download link** with full raw details of the user's marked sessions, for use in other tools.
 7. The schedule can be refreshed on demand and on a timer, without ever losing anyone's marks.
 8. Minimal, privacy-respecting usage statistics for the operator.
@@ -61,6 +61,7 @@ A large conference (here: KubeCon + CloudNativeCon North America 2026, Salt Lake
 
 - No editing of the schedule. The feeds are the only source of truth.
 - No social features, no sharing of marks between users, no comments or ratings.
+- No real authentication: no passwords, no OAuth, no identity verification. This is deliberate. The spec exists to compare AI-driven ways of building software, and removing authentication makes building and testing much simpler (§6.8, §11.1).
 - No email, push notifications or calendar sync. The original application had email summaries and inbound mail handling; they are deliberately **out of scope**.
 - No offline-first sync engine. Graceful failure with clear messages is enough.
 - No time-zone conversion for the viewer. Everyone sees conference local time.
@@ -72,7 +73,7 @@ A large conference (here: KubeCon + CloudNativeCon North America 2026, Salt Lake
 - **Wall-clock times are text, not instants.** Feed times are local wall-clock strings. They MUST NOT be passed through time-zone conversion for display, grouping or layout (see §4.1).
 - **Third-party content is untrusted.** Everything that comes from a feed is escaped when rendered. Only absolute `https:` URLs from feeds are ever turned into links.
 - **Nothing optional may break the core.** Usage tracking, notices and similar features MUST NOT cause a core request (schedule, marks) to fail.
-- **Fail closed on identity, fail soft on content.** A bad or expired token means "not signed in". A failed feed means "keep the schedule you have".
+- **Fail closed on sessions, fail soft on content.** A bad or expired session token, or one naming a user that no longer exists, means "not signed in". A failed feed means "keep the schedule you have".
 
 ---
 
@@ -87,9 +88,9 @@ A large conference (here: KubeCon + CloudNativeCon North America 2026, Salt Lake
 | Track day | A day on which the main conference tracks run (Tue 10 – Thu 12). The multi-select Tracks filter applies only to sessions on track days. |
 | Mark / Selection | The user's status for a session: none, `favorite` or `interested`. |
 | Import | Fetch all feeds, parse, merge, and store the result, replacing the previous schedule. |
-| Provider | An OAuth 2.0 / OpenID Connect identity provider used for sign-in. |
-| User id | Stable internal identifier `<providerId>:<subject>`. |
-| Token | A signed, typed, expiring string issued by the server (session, OAuth state, export link). |
+| Username | The name a person types to sign in. Normalized (trimmed, lowercased) it is the **user id**. |
+| User id | The normalized username. |
+| Token | A signed, typed, expiring string issued by the server (session cookie, export link). |
 | Returning user | A user who used the app before a notice's `since` instant. |
 | Visit | A burst of activity separated from the previous activity by more than 15 minutes. |
 
@@ -121,7 +122,7 @@ Fixed application constants (not expected to vary):
 |---|---|---|
 | Feed fetch timeout | 20 s per feed | §6.2 |
 | Session token lifetime | 7 days | §6.8 |
-| OAuth state lifetime | 10 minutes | §6.8 |
+| Username length | 2–32 characters after normalization | §6.8 |
 | Export link lifetime | 5 minutes | §6.13 |
 | Usage write throttle | 60 s | §6.11 |
 | Visit gap | 15 minutes | §6.11 |
@@ -173,9 +174,13 @@ The importer (§6.3–6.5) produces this record. `testdata/expected/sessions.nor
 
 `(userId, sessionId) → { status: "favorite" | "interested", createdAt: instant }`. At most one per pair. `createdAt` is set on first insert and is **not** changed when the status changes. Selections reference sessions by id **without** referential integrity: a selection survives a re-import that removes its session.
 
-### 4.4 User (usage record)
+### 4.4 User
 
-`userId → { provider, firstSeen: ms, lastSeen: ms, visits: int }` plus an append-only activity log `(userId, at: ms)`. Only who and when are recorded, never what the user did.
+A user is created explicitly when someone chooses to create a username (§6.8):
+
+`userId → { createdAt: ms, lastSeen: ms, visits: int }`
+
+`createdAt` also serves as "first seen". There is also an append-only activity log `(userId, at: ms)`. Only who and when are recorded, never what the user did. Users are never deleted by the application.
 
 ### 4.5 Import metadata
 
@@ -196,7 +201,7 @@ text:  You can now download your ★ favorite and ✓ interested sessions, with 
 
 ### 4.7 Identity
 
-`{ userId: "<providerId>:<subject>", email: string (may be ""), provider: providerId }`. Identities from different providers are **never** linked, even when their emails are equal.
+`{ userId: "<normalized username>" }`. The username is also what the header displays. There is no email and no provider.
 
 ---
 
@@ -214,16 +219,16 @@ The implementation is free to merge or split modules, but each **component** bel
 │ Router · Security headers · Request guard (auth → origin check → usage touch) · Errors  │
 └──┬──────────┬────────────┬────────────┬────────────┬─────────────┬────────────┬─────────┘
    │          │            │            │            │             │            │
- Auth(§6.8) Selections  Importer     Export       Notices       Usage/Admin  Scheduled
+ Users &    Selections  Importer     Export       Notices       Usage/Admin  Scheduled
    │        (§6.10)     (§6.5)       (§6.13)      (§6.12)       (§6.11)      refresh (§6.6)
    │          │          │  │          │  │                        │            │
- Token svc   Store     Parser Merger  Token svc                     Store       Importer
- (§6.7)      (§6.5)    (§6.3)(§6.4)   Feed source                                
+ sign-in    Store     Parser Merger  Token svc                     Store       Importer
+ (§6.8)     (§6.5)    (§6.3)(§6.4)   Feed source
    │                     │            (§6.2)
- Identity providers    Feed source (§6.2)
- (port)
+ Token svc (§6.7)      Feed source (§6.2)
+ Store
 
-Ports (replaceable in tests): Clock (§6.1) · Feed source (§6.2) · Identity provider (§6.8) · Store · Random
+Ports (replaceable in tests): Clock (§6.1) · Feed source (§6.2) · Store · Random
 ```
 
 **Ports** are the seams that tests replace:
@@ -232,9 +237,8 @@ Ports (replaceable in tests): Clock (§6.1) · Feed source (§6.2) · Identity p
 |---|---|---|
 | Clock | System time | Fixed or steppable clock |
 | Feed source | HTTPS to `feedBaseUrl` | Static HTTP server serving `testdata/feeds/*.json` at the same paths, or an in-process fake |
-| Identity provider | Real OAuth/OIDC endpoints | Fake OIDC provider (authorize, token, userinfo) |
 | Store | Any database | In-memory or throwaway instance of the real store |
-| Random | Cryptographic RNG | Seeded or deterministic source, for token and state tests only |
+| Random | Cryptographic RNG | Seeded or deterministic source, for token tests only |
 
 ---
 
@@ -387,73 +391,75 @@ verify(type, token) -> claims | null
   - `exp` is missing, non-numeric, or `exp*1000 < now`;
   - `typ` differs from the expected type.
 - Signature comparison MUST be constant-time.
-- Types: `session` (claims: `uid`, `email`, `prov`), `oauth` (claims: `state`, `verifier`, `prov`, `next`), `export` (claims: `uid`).
-- Defence in depth: a `session` claim set MUST also have a non-empty string `uid` whose provider prefix equals `prov` and where `prov` is a configured provider. An `oauth` claim set MUST NOT contain `uid`.
+- Types: `session` (claims: `uid`) and `export` (claims: `uid`).
+- Both types MUST carry a non-empty string `uid` that is a valid normalized username (§6.8.1).
 
-### 6.8 Authentication
+### 6.8 Users and sign-in (username only, no authentication)
 
-**Intent:** anyone the operator allows can sign in with an external identity provider. The app never sees or stores passwords. Each provider identity is its own user.
+**Intent:** people sign in by typing a username, with no password and no identity provider. The username keeps a person's marks together across devices. A typo must not silently create a second, empty account, so an unknown username is never created without an explicit confirmation. **This is not authentication.** Anyone who types someone else's username becomes that user. That is accepted on purpose: the application is a test bed for comparing ways of building software, and leaving out real authentication keeps building and testing simple (§11.1).
 
-#### 6.8.1 Providers
+#### 6.8.1 Usernames
 
-One or more providers are configured (§12). Each has:
-- an `id`: a lowercase slug used in URLs and user ids;
-- a `displayName`, for example `Google`, used in copy;
-- authorize, token and userinfo endpoints, client id and secret, and scopes;
-- an `access` policy: `open` (any account of this provider) or `allowlist` (only accounts whose email, compared case-insensitively, is in `PLANNER_ALLOWED_EMAILS`).
+```
+normalize(input) -> string        // trim surrounding whitespace, then lowercase (ASCII)
+isValid(normalized) -> bool       // ^[a-z0-9][a-z0-9._-]{1,31}$  (2–32 chars)
+```
 
-The reference deployment used Google (open) and a second provider (restricted). A clone MUST support at least one provider and SHOULD support several. The flow is the OAuth 2.0 authorization-code grant with **PKCE (S256)**. The userinfo response MUST yield a non-empty `sub`. `email` is optional.
+- Users are identified by the **normalized** username. `Alice`, ` alice ` and `ALICE` are the same user, `alice`.
+- Invalid input (empty, too short, too long, or containing other characters, including inner spaces and non-ASCII letters) is rejected with `ValidationError("Use 2–32 letters, digits, dots, dashes or underscores, starting with a letter or digit.")`.
 
 #### 6.8.2 Interface
 
 ```
-GET /auth/{provider}/login[?next=/|/admin]   -> 302 to the provider; sets the OAuth-state cookie
-GET /auth/{provider}/callback?code&state | ?error
-GET|POST /auth/logout                        -> 302 to "/", clears the session cookie
+POST /auth/signin    {"username": "<text>"}     // sign in to an existing user, or report that it is unknown
+POST /auth/register  {"username": "<text>"}     // create the user (after confirmation) and sign in
+GET|POST /auth/logout                           // clear the session cookie, 302 to "/"
 currentUser(request) -> Identity | null
+userExists(userId) -> bool
+createUser(userId, now) -> "created" | "existed"
 ```
 
-#### 6.8.3 Login
+Both POST routes are JSON endpoints. Like state-changing API routes, they require `Origin` to equal the app origin (403 `{"error":"forbidden"}` otherwise) and are subject to the body-size limit (413).
 
-1. Unknown `{provider}` → 404 plain text `Not found`. A known but unconfigured provider (missing client id) → 500 error page `<Display> sign-in is not configured.`
-2. Generate a random `state` and a PKCE `verifier` (≥ 32 random bytes each, base64url).
-3. `next` = the query `next` if it is exactly `/` or `/admin`, otherwise `/`.
-4. Set the cookie `oauth state` = `sign("oauth", {state, verifier, prov, next}, 600s)`. The cookie is HttpOnly, Secure, SameSite=Lax, Path=`/auth`, Max-Age=600.
-5. Return 302 to the authorize URL with `response_type=code`, `client_id`, `redirect_uri=<origin>/auth/<provider>/callback`, `scope`, `state`, `code_challenge=base64url(SHA256(verifier))`, `code_challenge_method=S256`. Spaces in query values are encoded as `%20`. Set `Cache-Control: no-store`.
+#### 6.8.3 `POST /auth/signin`
 
-#### 6.8.4 Callback
+Checks run in this order:
 
-Check in this order. Every failure renders the **sign-in problem page** (§8.4) with the listed status and message, and clears the OAuth-state cookie.
+| # | Condition | Response |
+|---|---|---|
+| 1 | Bad Origin | 403 `{"error":"forbidden"}` |
+| 2 | Body too large | 413 `{"error":"request body too large"}` |
+| 3 | Body is not JSON | 400 `{"error":"invalid JSON body"}` |
+| 4 | `username` missing, not a string, or invalid after normalization | 400 `{"error":"Use 2–32 letters, digits, dots, dashes or underscores, starting with a letter or digit."}` |
+| 5 | No user with that id | 200 `{"status":"unknown","username":"<normalized>"}`. **No cookie** is set and nothing is written. |
+| 6 | The user exists | 200 `{"status":"signed-in","userId":"<normalized>"}` + session cookie. The sign-in counts as activity (usage touch, §6.11). |
 
-| # | Condition | Status | Message |
-|---|---|---|---|
-| 1 | `error` query param present | 400 | `Sign-in with <Display> was cancelled or did not complete (<error>).` The ` (<error>)` part appears only if the code matches `^[a-z_]{1,40}$`; free text from the provider is never echoed. |
-| 2 | OAuth-state cookie missing, invalid or expired; `state` param missing; provider mismatch; or state not equal (constant-time) | 400 | `The sign-in request expired or did not match. Please try again.` |
-| 3 | `code` missing | 400 | `No authorization code was returned.` |
-| 4 | Token endpoint returns non-2xx | 502 | `<Display> token exchange failed (HTTP <status>).` |
-| 5 | Token response has no string `access_token` | 502 | `<Display> returned no access token.` |
-| 6 | Userinfo returns non-2xx | 502 | `Could not read your <Display> account (HTTP <status>).` |
-| 7 | Userinfo has no `sub` | 502 | `<Display> did not return an account id.` |
-| 8 | Access policy denies | 403 | `Your <Display> account is not allowed to use this planner.` |
-| 9 | Network error or any unexpected exception during 4–8 | 502 | `Sign-in failed while talking to <Display>.` |
+#### 6.8.4 `POST /auth/register`
 
-On success:
-- Issue the session cookie = `sign("session", {uid: "<provider>:<sub>", email, prov}, 7 days)`. It is HttpOnly, Secure, SameSite=Lax, Path=`/`, Max-Age=604800.
-- Clear the OAuth-state cookie.
-- 302 to `next` (from the state token), with `Cache-Control: no-store`.
-- Outbound token and userinfo requests MUST NOT follow redirects.
+Checks 1–4 are the same as for sign-in. Then:
+- **The user does not exist:** create it (`createdAt = lastSeen = now`, `visits = 1`, plus one activity row) and return **201** `{"status":"created","userId":"<normalized>"}` + session cookie.
+- **The user already exists** (for example, someone else created it between the check and the confirmation): don't change it; return **200** `{"status":"signed-in","userId":"<normalized>"}` + session cookie, and count it as activity. Registration is therefore idempotent.
+- Creation MUST be race-safe. Two concurrent registrations of the same name produce exactly one user: one gets 201 and the other gets 200.
 
-#### 6.8.5 Current user
+#### 6.8.5 Session cookie
 
-`currentUser(req)` = `verify("session", cookie)` plus the defence-in-depth checks of §6.7, otherwise `null`. A token from a provider that is no longer configured is invalid.
+- The value is `sign("session", {uid}, 7 days)`.
+- Attributes: HttpOnly, Secure (§6.8.7), SameSite=Lax, Path=`/`, Max-Age=604800.
+- Responses that set it carry `Cache-Control: no-store`.
 
-#### 6.8.6 Logout
+#### 6.8.6 Current user and logout
 
-Clear the session cookie (Max-Age=0) and 302 to `/`. GET and POST are both accepted. Any other `/auth/*` path → 404 `Not found`.
+- `currentUser(req)` = `verify("session", cookie)`, **and** the user record must still exist. Otherwise it returns `null`. (After a store reset, everybody is signed out.)
+- Logout: clear the session cookie (Max-Age=0) and 302 to `/`. GET and POST are both accepted, without an Origin check (logging someone out is harmless).
+- Any other `/auth/*` path or method → 404 `Not found`.
 
 #### 6.8.7 Local development cookies
 
 The `Secure` attribute MAY be omitted only when the origin is `http://localhost` or `http://127.0.0.1`.
+
+#### 6.8.8 Post-sign-in destination
+
+The sign-in screen accepts `?next=/admin`. After a successful sign-in or registration, the client navigates to `/admin` if `next` was exactly `/admin`; otherwise it stays on the planner. Any other `next` value is ignored (no open redirect).
 
 ### 6.9 Request guard (API)
 
@@ -488,23 +494,23 @@ clear(userId, sessionId) -> void               // idempotent
 **Intent:** answer "how many people signed in, and how many came back?" with minimal data and bounded write volume.
 
 ```
-touch(userId, provider, nowMs) -> void
+touch(userId, nowMs) -> void
 stats() -> { registered, engaged }
 ```
 
 `touch` rules:
-- **No record yet:** create `{provider, firstSeen: now, lastSeen: now, visits: 1}`.
-- **Record exists and `now - lastSeen < 60 000`:** no change at all.
+- The user record always exists (it is created at registration, §6.8.4).
+- **`now - lastSeen < 60 000`:** no change at all.
 - **Otherwise:** `visits += 1` if `now - lastSeen > 900 000` (15 min), else `+0`. Then `lastSeen = now`.
 - **Activity log:** append `(userId, now)` unless an entry for this user exists with `at > now - 60 000`.
 - The record update and the log append SHOULD be done together. Failure of either MUST NOT fail the surrounding request (§6.9).
 
-`stats`: `registered` = number of user records; `engaged` = number with `visits ≥ 3`.
+`stats`: `registered` = number of users (every created username); `engaged` = number with `visits ≥ 3`.
 
 Admin page access (`GET /admin`):
-- Not signed in → 200 HTML page `Sign in required` with one `Sign in with <Display>` button per provider, linking to `/auth/<id>/login?next=/admin`.
+- Not signed in → 200 HTML page `Sign in required` with the text `Sign in to see usage statistics.` and a primary button `Sign in` linking to `/?next=/admin`.
 - Signed in but not an admin → 403 HTML page titled `Admin access required` with the text `The usage page is only available to the planner's administrators.` and a `Back to the planner` link to `/`.
-- Admin = the signed-in identity's `<provider>:<email lowercased>` appears in `PLANNER_ADMIN_USERS`.
+- Admin = the signed-in user id appears in `PLANNER_ADMIN_USERS` (a comma-separated list of usernames, normalized before comparison).
 - Admin → 200 HTML page (see ui-spec §U12). It is computed at request time with `Cache-Control: no-store`.
 
 ### 6.12 Notices ("What's new")
@@ -519,10 +525,10 @@ markSeen(userId, noticeId) -> bool             // false if the id is unknown
 - A notice is **shown** to a user when all of these hold:
   1. `until` is absent or `now < until`;
   2. the user has no seen record for it;
-  3. the user is **returning**: the user record exists with `firstSeen < since`, **or** the user has any selection with `createdAt < since`.
+  3. the user is **returning**: the user's `createdAt < since`, **or** the user has any selection with `createdAt < since`.
 - `markSeen` on a known id records `(userId, id, now)` idempotently (a repeat keeps the first `seenAt`) and returns true. On an unknown id it returns false and writes nothing.
 - Notice definitions come from configuration (`PLANNER_NOTICES`, a JSON array). If it is absent, the reference set of §4.6 applies.
-- **Ordering subtlety:** the request guard's usage touch (§6.9) runs before `unseen`, so a brand-new user's record is created with `firstSeen = now`. That is after any past `since`, so a new user is correctly not "returning".
+- A username created after `since` never sees the notice (it is new, so everything is new to it).
 
 ### 6.13 Export (download link)
 
@@ -623,7 +629,7 @@ All `/api/*` routes pass through the request guard (§6.9). Unless stated otherw
 
 | # | Method & path | Success | Errors |
 |---|---|---|---|
-| A1 | `GET /api/me` | 200 `{userId, email, provider}` | 401 |
+| A1 | `GET /api/me` | 200 `{userId, username}` (both the normalized username) | 401 |
 | A2 | `GET /api/sessions` | 200 `{lastImportAt: ISO \| null, sessions: SessionSummary[]}` ordered by `startsAt`, then `id` (plain string order). **If the store has no sessions, an import runs first (lazy first load).** | 401; 502 `{error: <public import error>}` if that lazy import fails |
 | A3 | `GET /api/sessions/{id}` | 200 full session with all §4.2 fields: `{id, source, title, description, day, startsAt, endsAt, room, track, format, events, speakers, speakerText, slidesUrl, recordingUrl, links}` | 401; 404 `not found` (unknown id, or `{id}` is not valid percent-encoding) |
 | A4 | `POST /api/import` | 200 `{added, updated, removed, total, lastImportAt}` | 401, 403; 502 `{error: <public import error>}` |
@@ -636,8 +642,8 @@ All `/api/*` routes pass through the request guard (§6.9). Unless stated otherw
 | A11 | `POST /api/notices/{id}/seen`, where `id` matches `[a-z0-9-]{1,40}` | 204 | 401, 403; 404 `not found` (unknown id or pattern mismatch) |
 | A12 | any other `/api/*` | — | 404 `not found` |
 | P1 | `GET /` and static assets | 200 | 404 for unknown assets |
-| P2 | `GET /auth/{provider}/login` | 302 | 404, 500 (§6.8.3) |
-| P3 | `GET /auth/{provider}/callback` | 302 | §6.8.4 table |
+| P2 | `POST /auth/signin` | 200 `signed-in` (+ cookie) or 200 `unknown` | 400, 403, 413 (§6.8.3) |
+| P3 | `POST /auth/register` | 201 `created` or 200 `signed-in` (+ cookie) | 400, 403, 413 (§6.8.4) |
 | P4 | `GET\|POST /auth/logout` | 302 to `/` | — |
 | P5 | `GET /admin` | 200 (admin) | 200 sign-in-required page; 403 page |
 | P6 | `GET /export/{token}` | 200 attachment | 404, 410, 502 (§6.13) |
@@ -666,7 +672,7 @@ Notes:
 | `Unauthenticated` | Guard | Yes | 401 `unauthorized` |
 | `ForbiddenOrigin` | Guard | Yes | 403 `forbidden` |
 | `NotFound` | Router | Yes | 404 `not found` |
-| `AuthFlowError(status, msg)` | Auth | Yes, fixed copy | Sign-in problem page |
+| `InvalidUsername` | Sign-in | Yes, fixed copy | 400 (§6.8.1) |
 | Unexpected exception | anywhere | **No** | Logged with detail; generic message to the user |
 
 **Public-message rule:** only messages that start with `Feed "` or `Import produced` (that is, the three import error types) are passed to users verbatim. Every other server error shows the generic `Something went wrong. Please try again later.` and the real message is logged.
@@ -685,16 +691,12 @@ Notes:
 | Selections → client | Any failure (network, non-2xx other than 401) → the optimistic change is rolled back and the toast `Could not save. Check your connection and try again.` is shown. |
 | Detail (A3) → client | Failure → the sheet keeps the header block and shows `Could not load details.` |
 | Export (A9) → client | Failure → the sheet shows `Could not create a link. Check your connection and try again.` and an empty URL field. |
-| Token service → everything | Invalid tokens are `null`, never exceptions. Callers map null to 401, 410 or the sign-in problem page, depending on context. |
+| Token service → everything | Invalid tokens are `null`, never exceptions. Callers map null to 401 or 410, depending on context. |
 | Any API 401 → client | The client switches to the sign-in screen. The in-flight action is abandoned without a toast. |
 
 ### 8.3 Logging
 
-Server logs MUST include the real error for every generic message. Logs MUST NOT contain tokens, cookies, OAuth codes, client secrets or full feed bodies. User ids MAY be logged. Email addresses SHOULD NOT be logged.
-
-### 8.4 Sign-in problem page
-
-An HTML page titled `Sign-in problem`, with heading `Sign-in problem`, the message as a paragraph (HTML-escaped), and a primary button `Try again` linking to `/`. It clears the OAuth-state cookie and has `Cache-Control: no-store`. See screenshot `22-sign-in-error-page.png`.
+Server logs MUST include the real error for every generic message. Logs MUST NOT contain tokens, cookies, the token secret or full feed bodies. User ids (usernames) MAY be logged.
 
 ---
 
@@ -720,7 +722,7 @@ An HTML page titled `Sign-in problem`, with heading `Sign-in problem`, the messa
 ```
 
 - In Booting, the header shows only the brand.
-- On entering Ready, the header shows the download button, the email (or `Signed in` if it is empty) and `Sign out`.
+- On entering Ready, the header shows the download button, the username and `Sign out`.
 - If sessions fail with a non-401 error, the app is still Ready but with an empty list, and the count line shows `Could not load the schedule: <error or status>`.
 - If selections fail with a non-401 error, start with no marks and show no error.
 - Marks are applied before the first render, so the user never sees the list flash unmarked.
@@ -859,19 +861,29 @@ write meta(lastImportAt = now, lastImportResult = {added, updated, removed, tota
 
 The comparison is semantic: arrays and objects are compared by value, and `links` key order follows the fixed order, so a re-import of identical data always gives `updated = 0`.
 
-### 9.8 OAuth sign-in (server)
+### 9.8 Sign-in screen (client)
 
 ```
-[no cookie] --GET /auth/p/login--> [state cookie set, 302 to provider]
-   --provider redirects--> GET /auth/p/callback
-        error param?             → problem page 400
-        state token valid & matches & same provider? no → problem page 400
-        code? no                 → 400
-        token exchange           → 502 on failure
-        userinfo                 → 502 on failure
-        access policy            → 403
-        success                  → session cookie, clear state cookie, 302 next
+            ┌──────────────────────────── Back (username kept, field focused and selected) ──┐
+            ▼                                                                               │
+ ┌──────────────────┐ Continue  ┌──────────┐ 200 unknown  ┌──────────────────────────┐      │
+ │ Form             │──────────▶│ Checking │─────────────▶│ Confirm(normalized name) │──────┘
+ │ (username field) │           └────┬─────┘              └────────────┬─────────────┘
+ └──────────────────┘                │ 200 signed-in                   │ Create
+      ▲      ▲                       ▼                                 ▼
+      │      │ 400 → inline error  ┌──────────┐ 201 / 200        ┌──────────┐
+      │      └─────────────────────│ Signed in│◀─────────────────│ Creating │
+      │   network/5xx → Form +     └──────────┘                  └────┬─────┘
+      │   "Could not sign in…"     → load the app (§9.1),             │ error → stay in Confirm,
+      │                              or go to /admin if next=/admin   │ show the error line
+      └───────────────────────────────────────────────────────────────┘
 ```
+
+- **Validation:** the client MAY validate the username before sending, using the same rule and message as §6.8.1. The server is authoritative.
+- **Busy states:** while Checking or Creating, the active button is disabled, so a double tap cannot send twice.
+- **Enter key:** submits the form in Form state, and means Create in Confirm state.
+- **Errors:** 400 shows the server's message inline under the field (an alert region). Network errors and 5xx show `Could not sign in. Check your connection and try again.` In Confirm state these errors appear under the buttons.
+- **Signed in:** the client continues into Loading (§9.1) without asking again. A full page reload is acceptable.
 
 ---
 
@@ -883,12 +895,15 @@ The UI is specified in **`ui-spec.md`**. That specification is normative for lay
 
 ## 11. Security and privacy requirements
 
-### 11.1 Authentication and session
-- All `/api/*` requests require a valid session token (§6.9). `/export/{token}` requires a valid export token. `/admin` requires an admin identity.
+### 11.1 Identity and session
+- **There is no authentication.** Anyone can sign in as any existing username, and anyone can find out whether a username exists. This is a deliberate decision for this evaluation-oriented application (§1.4, §6.8). A deployment MUST NOT be used to hold sensitive data. The UI MUST NOT invite people to use an email address or real name as their username. The sign-in screen's help text says that there is no password.
+- What still applies:
+  - all `/api/*` requests require a valid session token (§6.9);
+  - `/export/{token}` requires a valid export token;
+  - `/admin` requires a signed-in user listed in `PLANNER_ADMIN_USERS`.
 - Cookies are HttpOnly, Secure (except localhost development), SameSite=Lax.
-- Token types are non-interchangeable (§6.7). A session token used as an export token → 410. An export or OAuth-state token used as a session → 401.
-- The post-login redirect target is restricted to `/` and `/admin` (no open redirect).
-- OAuth uses `state` plus PKCE S256. The state cookie lives at most 10 minutes and is scoped to `/auth`.
+- Token types are not interchangeable (§6.7). A session token used as an export token → 410. An export token used as a session → 401.
+- The post-sign-in destination is restricted to the planner or `/admin` (no open redirect).
 
 ### 11.2 Response headers (every response)
 
@@ -905,20 +920,20 @@ The CSP may be **tightened** but not loosened. In particular, `script-src` MUST 
 
 ### 11.3 CSRF
 
-State-changing API requests require `Origin` to equal the app origin (§6.9). The `SameSite=Lax` cookie is the second layer.
+State-changing API requests, `POST /auth/signin` and `POST /auth/register` require `Origin` to equal the app origin (§6.9, §6.8.2). The `SameSite=Lax` cookie is the second layer.
 
 ### 11.4 Output safety
 - Every feed-derived string is escaped (or set as text) in HTML. Feed descriptions are shown as **plain text** with preserved line breaks; HTML in feeds is never interpreted.
 - Only absolute `https:` URLs are rendered as links. They open in a new tab with `rel="noopener noreferrer"`. The client re-checks the scheme even though the server already filtered it.
-- Error messages from identity providers are never echoed except as a short `[a-z_]` code.
+- Usernames are shown as text (escaped), never as HTML.
 
 ### 11.5 User isolation
 - Every selection and notice operation is scoped to the authenticated `userId`. No API takes a user id as input.
 - An export token encodes its `uid`, and only that user's selections are exported.
-- Identities with the same email at different providers are different users.
+- Usernames differing only in case or surrounding whitespace are the **same** user. Anything else is a different user.
 
 ### 11.6 Privacy
-- Usage data is limited to user id, provider, first and last seen, visit count, and activity timestamps.
+- Usage data is limited to the username, creation and last-seen times, the visit count, and activity timestamps.
 - No analytics scripts, no third-party requests from the browser (CSP `connect-src 'self'`).
 
 ### 11.7 Robustness
@@ -927,9 +942,9 @@ State-changing API requests require `Origin` to equal the app origin (§6.9). Th
 
 ---
 
-## 12. Configuration and credentials handoff
+## 12. Configuration and deployment handoff
 
-**Intent:** the evaluator runs the holdout end-to-end tests against the builder's deployment with **real** OAuth credentials and live connections that the evaluator supplies at test time. The builder never sees those secrets. So the configuration surface and the handoff steps MUST be explicit and identical across implementations.
+**Intent:** the evaluator runs the holdout end-to-end tests against the builder's **deployed** application, with live network connections. The only secret is the token-signing key, which the evaluator supplies at deploy time. Because there is no identity provider, no OAuth registration or test accounts are needed: the evaluator simply invents usernames. The configuration surface and the handoff steps MUST still be explicit and identical across implementations.
 
 ### 12.1 Configuration surface
 
@@ -937,43 +952,31 @@ The implementation MUST read the following settings from its platform's normal c
 
 | Name | Secret? | Required | Meaning |
 |---|---|---|---|
-| `PLANNER_PUBLIC_ORIGIN` | no | yes | Public origin, for example `https://planner.example.com`. Used for the Origin check, redirect URIs and export URLs. |
+| `PLANNER_PUBLIC_ORIGIN` | no | yes | Public origin, for example `https://planner.example.com`. Used for the Origin check and export URLs. |
 | `PLANNER_TOKEN_SECRET` | **yes** | yes | At least 32 random bytes. Signs all tokens. Rotating it signs everyone out and invalidates links. |
-| `PLANNER_PROVIDERS` | no | yes | Comma-separated provider ids, in sign-in button order, for example `google` or `google,github`. |
-| `PLANNER_OAUTH_<ID>_CLIENT_ID` | no | per provider | OAuth client id |
-| `PLANNER_OAUTH_<ID>_CLIENT_SECRET` | **yes** | per provider | OAuth client secret |
-| `PLANNER_OAUTH_<ID>_DISPLAY_NAME` | no | per provider | For example `Google` |
-| `PLANNER_OAUTH_<ID>_AUTHORIZE_URL` / `_TOKEN_URL` / `_USERINFO_URL` | no | per provider | Endpoints. Defaults MAY be built in for well-known providers (Google: `https://accounts.google.com/o/oauth2/v2/auth`, `https://oauth2.googleapis.com/token`, `https://openidconnect.googleapis.com/v1/userinfo`). |
-| `PLANNER_OAUTH_<ID>_SCOPES` | no | per provider | Default `openid email` |
-| `PLANNER_OAUTH_<ID>_EXTRA_AUTH_PARAMS` | no | no | Additional authorize query params, for example `prompt=select_account` |
-| `PLANNER_OAUTH_<ID>_ACCESS` | no | no | `open` (default) or `allowlist` |
-| `PLANNER_ALLOWED_EMAILS` | no | no | Comma-separated emails for `allowlist` providers |
-| `PLANNER_ADMIN_USERS` | no | no | Comma-separated `<providerId>:<email>` |
+| `PLANNER_ADMIN_USERS` | no | no | Comma-separated usernames allowed to see `/admin` |
 | `PLANNER_FEED_BASE_URL` | no | no | Default `https://sessionize.com/api/v2`. Point it at a static server hosting `testdata/feeds` to run against the frozen data. |
 | `PLANNER_NOTICES` | no | no | JSON array of notice definitions (§4.6) |
 | `PLANNER_REFRESH_CRON` / `_FROM` / `_UNTIL` | no | no | Scheduled refresh (§6.6) |
 | `PLANNER_ENABLE_TEST_HOOKS` | no | no | `true` enables `PLANNER_TEST_NOW`. MUST default to false. |
 | `PLANNER_TEST_NOW` | no | no | Fixed server time (ISO) when test hooks are enabled |
 
-`<ID>` is the provider id in upper case (`google` → `GOOGLE`).
-
 ### 12.2 Builder deliverables for the handoff
 
 1. **`.env.example`** (or the platform equivalent) listing every name above with placeholders and no real values.
 2. **`HANDOFF.md`**, which states:
    - how to deploy or start the application on its target platform with one command;
-   - where and how the evaluator supplies each secret (for example `export` in a shell, `wrangler secret put`, `az keyvault`, AWS SSM, a `.env` file outside git);
-   - the exact OAuth **redirect URI(s)** to register with each provider: `<PLANNER_PUBLIC_ORIGIN>/auth/<id>/callback`;
-   - how to reset the store to empty (for repeatable runs);
+   - where and how the evaluator supplies `PLANNER_TOKEN_SECRET` and the other settings (for example `export` in a shell, `wrangler secret put`, `az keyvault`, AWS SSM, a `.env` file outside git);
+   - how to reset the store to empty (for repeatable runs), and whether the reset also removes users and selections;
    - how to point the app at the frozen feeds (`PLANNER_FEED_BASE_URL`) and how to serve them;
    - how to trigger the scheduled refresh manually;
    - a readiness check (`GET /healthz`).
-3. **Secrets never in git.** Committed config holds only non-secret defaults. The build MUST fail clearly, naming the missing variable, when a required secret is missing at startup or first use. It MUST NOT silently fall back to an insecure default secret.
-4. **A local mode** that runs with the fake OIDC provider and the frozen feeds, used by the synthetic end-to-end tests (`synthetic-e2e.md`).
+3. **Secrets never in git.** Committed config holds only non-secret defaults. The app MUST fail clearly, naming the missing variable, when `PLANNER_TOKEN_SECRET` is missing at startup or first use. It MUST NOT silently fall back to a default secret.
+4. **A local mode** that runs with the frozen feeds and a fixed clock, used by the synthetic end-to-end tests (`synthetic-e2e.md`).
 
 ### 12.3 Evaluator responsibilities (for information)
 
-The evaluator registers the redirect URIs, provides the client ids and secrets, provides at least two real test accounts (A and B) on one provider and one admin account, and runs `holdout-e2e.md`.
+The evaluator provides the deployment target and the token secret, chooses the admin username(s), hosts the frozen feeds for frozen mode, and runs `holdout-e2e.md`.
 
 ---
 
@@ -1006,8 +1009,8 @@ The implementation is built **test-first**:
 5. Repeat. Commit at green points. Committing a red test on its own, before the implementation, is encouraged but not required.
 
 Guidance:
-- Build from the inside out: pure components first (parser §6.3, merger §6.4, layout §6.14, token service §6.7), then the store, importer, auth, API and client, then the synthetic end-to-end tests.
-- Use the **ports** (§5): fixed clock, frozen feeds served over HTTP, fake OIDC provider, throwaway store. Tests MUST NOT call the live Sessionize API or real identity providers.
+- Build from the inside out: pure components first (parser §6.3, merger §6.4, layout §6.14, token service §6.7, username rules §6.8.1), then the store, importer, users and sign-in, API and client, then the synthetic end-to-end tests.
+- Use the **ports** (§5): fixed clock, frozen feeds served over HTTP, throwaway store. Tests MUST NOT call the live Sessionize API.
 - Golden files in `testdata/expected/` are the oracle for the parser, merger and layout tests. Don't regenerate them from your own implementation.
 - All tests run with one command, documented in the README, and pass on a clean checkout.
 - Keep the test IDs (`IT-…`, `SE-…`) from the catalogue in test names, so coverage can be audited.
@@ -1020,4 +1023,4 @@ The implementation is complete when:
 1. every test in `integration-tests.md` exists (by ID) and passes;
 2. every scenario in `synthetic-e2e.md` passes against the locally running system with fakes;
 3. the handoff deliverables of §12.2 exist;
-4. the evaluator's holdout run (`holdout-e2e.md`) passes against a deployment with real credentials.
+4. the evaluator's holdout run (`holdout-e2e.md`) passes against a real deployment.

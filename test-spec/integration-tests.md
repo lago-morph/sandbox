@@ -15,8 +15,8 @@ Tests are written as **Given / When / Then** in technology-neutral language. "Re
 | **FEED-SERVER** | A local static HTTP server serving FEEDS at `/<code>/view/All` (codes from spec §3), with per-test switches to: return status N for one kind, delay past the timeout, return non-JSON, or return `{}`. The app is configured with `PLANNER_FEED_BASE_URL` pointing at it. |
 | **MINI** | Small hand-written feeds the tests build in code to exercise one rule at a time. Each test describes only the relevant fields; every other array is empty. |
 | **GOLDEN** | `testdata/expected/golden.json`, `sessions.normalized.json`, `layout-reference.json`. |
-| **FAKE-IDP** | A fake OIDC provider (in-process or on a local port) with `authorize`, `token` and `userinfo` endpoints. It is scriptable per test: which `sub` and `email` to return, which status to return from each endpoint, and whether to omit `access_token` or `sub`. It records the requests it receives. Configured as provider id `fake`, display name `Fake`. |
-| **USER A / USER B** | Sessions minted through the real sign-in flow against FAKE-IDP (`sub` `a1`, email `a@example.com`; `sub` `b1`, email `b@example.com`), or minted directly with the token service using the configured secret. |
+| **SIGNIN** | A test helper that signs in through the real endpoints: `POST /auth/signin` with `{"username": X}` and, if the answer is `unknown`, `POST /auth/register`. It returns the session cookie. |
+| **USER A / USER B** | Users `alice` and `bob`, created at T0 through SIGNIN (or minted directly with the token service plus a user record in the store). |
 | **ORIGIN** | The configured `PLANNER_PUBLIC_ORIGIN`. State-changing requests in tests send `Origin: ORIGIN` unless the test is about the origin check. |
 | **SEEDED** | The store after one successful import of FEEDS (857 sessions). |
 
@@ -119,47 +119,49 @@ The reference sessions used repeatedly:
 |---|---|
 | IT-TOK-01 | Signing a `session` token and verifying it with the same type at T0 returns the claims. |
 | IT-TOK-02 | Expiry: TTL 300 s, signed at T0 → valid at T0+299 s, null at T0+301 s. |
-| IT-TOK-03 | Type confusion: a `session` token verified as `export` → null; `export` as `session` → null; `oauth` as `session` → null. |
+| IT-TOK-03 | Type confusion: a `session` token verified as `export` → null; `export` as `session` → null; a token with an unknown `typ` → null. |
 | IT-TOK-04 | Tampering: flipping one character of the payload or of the signature, removing the signature, adding a third `.` segment, or sending an empty string → null, without throwing. |
 | IT-TOK-05 | A wrong secret → null. An empty configured secret → null for every token. |
 | IT-TOK-06 | Non-numeric `exp`, or no `exp` → null. |
 | IT-TOK-07 | Tokens contain only `[A-Za-z0-9_.-]`. |
-| IT-TOK-08 | A session token whose `uid` prefix does not match `prov` (for example `prov=fake`, `uid=other:1`) → `currentUser` is null. A session token whose provider is not configured → null. An `oauth` token carrying a `uid` claim → rejected as OAuth state. |
+| IT-TOK-08 | A correctly signed session token whose `uid` is not a valid normalized username (for example `Alice` or `a b`) → `currentUser` is null. A valid session token for a user that does not exist in the store → null. |
 
-## 8. Authentication (`IT-AUTH`), using FAKE-IDP
+## 8. Users and sign-in (`IT-AUTH`)
+
+All POSTs send `Origin: ORIGIN` and `Content-Type: application/json` unless a test says otherwise. "Fresh store" means no users.
 
 | ID | Given / When / Then |
 |---|---|
-| IT-AUTH-01 | `GET /auth/fake/login` → 302 to the FAKE-IDP authorize URL with `response_type=code`, `client_id`, `redirect_uri=ORIGIN/auth/fake/callback`, `scope`, a non-empty `state`, `code_challenge` (43 characters, base64url) and `code_challenge_method=S256`. A `Set-Cookie` holds the OAuth-state cookie: HttpOnly, SameSite=Lax, Path=/auth, Max-Age=600. `Cache-Control: no-store`. |
-| IT-AUTH-02 | Full happy path: follow the redirect, FAKE-IDP returns code `c1` → `GET /auth/fake/callback?code=c1&state=<state>` with the state cookie → 302 `Location: /`. The session cookie is set (HttpOnly, SameSite=Lax, Path=/, Max-Age=604800) and the state cookie is cleared (Max-Age=0). The FAKE-IDP token request contains `grant_type=authorization_code`, `code=c1`, the same `redirect_uri`, `client_id`, `client_secret` and a `code_verifier` whose SHA-256 base64url equals the `code_challenge`. |
-| IT-AUTH-03 | After IT-AUTH-02, `GET /api/me` with the session cookie → `{userId:"fake:a1", email:"a@example.com", provider:"fake"}`. |
-| IT-AUTH-04 | `next`: login with `?next=/admin` → callback redirects to `/admin`. `?next=https://evil.test` or `?next=//evil.test` or `?next=/other` → callback redirects to `/`. |
-| IT-AUTH-05 | Callback with `?error=access_denied` → 400 HTML page with heading `Sign-in problem` and text `Sign-in with Fake was cancelled or did not complete (access_denied).` The state cookie is cleared. |
-| IT-AUTH-06 | Callback with `?error=<script>alert(1)</script>` → 400, text `Sign-in with Fake was cancelled or did not complete.` No code is echoed, and the body contains no `<script>`. |
-| IT-AUTH-07 | Callback without the state cookie, with a mismatched `state`, with an expired state cookie (clock +601 s), or with a state cookie issued for another provider → 400 `The sign-in request expired or did not match. Please try again.` |
-| IT-AUTH-08 | Callback with a valid state and no `code` → 400 `No authorization code was returned.` |
-| IT-AUTH-09 | FAKE-IDP token endpoint returns 401 → 502 `Fake token exchange failed (HTTP 401).` |
-| IT-AUTH-10 | Token response without `access_token` → 502 `Fake returned no access token.` |
-| IT-AUTH-11 | Userinfo returns 500 → 502 `Could not read your Fake account (HTTP 500).` |
-| IT-AUTH-12 | Userinfo without `sub` → 502 `Fake did not return an account id.` |
-| IT-AUTH-13 | FAKE-IDP unreachable during the token exchange → 502 `Sign-in failed while talking to Fake.` |
-| IT-AUTH-14 | Access policy `allowlist` with `PLANNER_ALLOWED_EMAILS=A@Example.com`: user a (`a@example.com`) → success (case-insensitive). User b → 403 `Your Fake account is not allowed to use this planner.` A user with an empty email → 403. |
-| IT-AUTH-15 | `GET /auth/logout` and `POST /auth/logout` → 302 `/`, the session cookie is cleared, and a following `GET /api/me` without a cookie → 401. |
-| IT-AUTH-16 | `GET /auth/unknown/login` → 404 `Not found`. `GET /auth/whatever` → 404. |
-| IT-AUTH-17 | Same email, two providers (a second fake provider `fake2` returning `sub` `a1` and email `a@example.com`): the user ids differ (`fake:a1` and `fake2:a1`) and their selections are independent. |
-| IT-AUTH-18 | A session cookie becomes invalid after 7 days: at T0+604801 s → 401. |
-| IT-AUTH-19 | Outbound token and userinfo requests do not follow redirects: FAKE-IDP token endpoint answering 302 → treated as non-2xx → 502 `Fake token exchange failed (HTTP 302).` |
+| IT-AUTH-01 | `normalize`: `" Alice "` → `alice`; `"BOB.Smith-2"` → `bob.smith-2`; `"\talice\n"` → `alice`. |
+| IT-AUTH-02 | `isValid` accepts `ab`, `a1`, `alice`, `a.b_c-d`, `0day` and a 32-character name. It rejects `""`, `a` (too short), a 33-character name, `-alice`, `.alice`, `_alice`, `alice smith`, `alice@example.com`, `élodie`, `al/ice` and `al%ice`. |
+| IT-AUTH-03 | Fresh store, `POST /auth/signin {"username":"Alice"}` → 200 `{"status":"unknown","username":"alice"}`, **no** `Set-Cookie`, and no user created. |
+| IT-AUTH-04 | Fresh store, `POST /auth/register {"username":" Alice "}` at T0 → 201 `{"status":"created","userId":"alice"}`. The session cookie is set (HttpOnly, SameSite=Lax, Path=/, Max-Age=604800) with `Cache-Control: no-store`. The user `alice` exists with `createdAt = lastSeen = T0`, `visits = 1`, and one activity row. |
+| IT-AUTH-05 | After IT-AUTH-04, `GET /api/me` with that cookie → `{"userId":"alice","username":"alice"}`. |
+| IT-AUTH-06 | Existing `alice`: `POST /auth/signin {"username":"ALICE"}` → 200 `{"status":"signed-in","userId":"alice"}` + session cookie. No second user is created. |
+| IT-AUTH-07 | Existing `alice`: `POST /auth/register {"username":"alice"}` → **200** `{"status":"signed-in","userId":"alice"}` + cookie. `createdAt` is unchanged. |
+| IT-AUTH-08 | Race: 10 concurrent `POST /auth/register {"username":"carol"}` → exactly one 201 and nine 200, and exactly one user `carol`. |
+| IT-AUTH-09 | Invalid usernames (each rejected value from IT-AUTH-02, a missing `username`, `{"username": 42}`, `{"username": null}`) on both endpoints → 400 `{"error":"Use 2–32 letters, digits, dots, dashes or underscores, starting with a letter or digit."}`, no cookie, no user. |
+| IT-AUTH-10 | Body `not json` → 400 `{"error":"invalid JSON body"}`. A 100 KiB body → 413. |
+| IT-AUTH-11 | Origin: both endpoints without `Origin`, or with `Origin: https://evil.test` → 403 `{"error":"forbidden"}`, no cookie, no user. |
+| IT-AUTH-12 | `GET /auth/signin` and `GET /auth/register` → 404 `Not found`. `GET /auth/whatever` → 404. |
+| IT-AUTH-13 | `GET /auth/logout` and `POST /auth/logout` (POST without Origin) → 302 `/` with the session cookie cleared (Max-Age=0). |
+| IT-AUTH-14 | Sign-in counts as activity: `alice` created at T0, `POST /auth/signin` as alice at T0+20 min → `visits = 2`. |
+| IT-AUTH-15 | A session cookie is valid for 7 days: at T0+604801 s → 401. |
+| IT-AUTH-16 | Store reset: after removing the user `alice` from the store, her still-valid cookie → `GET /api/me` 401. |
+| IT-AUTH-17 | Case and whitespace variants (`alice`, `Alice`, ` ALICE `) all reach the **same** selections. `alice2` is a different user. |
+| IT-AUTH-18 | No enumeration side effects: `POST /auth/signin` for 100 unknown names creates no users and no activity rows. |
+| IT-AUTH-19 | The username is stored and returned normalized. A username containing HTML-significant characters cannot exist (rejected by validation), and no response echoes raw input. |
 
 ## 9. Request guard and HTTP layer (`IT-GRD`, `IT-HTTP`)
 
 | ID | Given / When / Then |
 |---|---|
 | IT-GRD-01 | No cookie: `GET /api/me`, `/api/sessions`, `/api/selections`, `/api/notices` and `POST /api/import` (with or without Origin) → 401 `{"error":"unauthorized"}`. |
-| IT-GRD-02 | USER A, `PUT /api/selections/1302801` without an `Origin` header → 403 `{"error":"forbidden"}`. With `Origin: https://evil.test` → 403. In both cases, no selection is written and **no usage record is created or updated**. |
+| IT-GRD-02 | USER A, `PUT /api/selections/1302801` without an `Origin` header → 403 `{"error":"forbidden"}`. With `Origin: https://evil.test` → 403. In both cases, no selection is written and the usage record is **not** updated. |
 | IT-GRD-03 | USER A, `GET` with a foreign Origin → allowed (200). |
 | IT-GRD-04 | USER A, `GET /api/nope` → 404 `{"error":"not found"}`. `PATCH /api/selections/1302801` (with Origin) → 404. |
 | IT-GRD-05 | If the usage store is made to fail (for example by injecting a failing usage component), `GET /api/me` still returns 200. |
-| IT-HTTP-01 | Every one of these responses carries the four security headers of spec §11.2 with exactly those values (or a stricter CSP whose `script-src` has no `unsafe-inline`): `/`, a static asset, `/api/me` (401), `/api/sessions` (200), `/auth/fake/callback?error=x`, `/admin`, `/export/bad`, `/healthz`, an unknown path (404). |
+| IT-HTTP-01 | Every one of these responses carries the four security headers of spec §11.2 with exactly those values (or a stricter CSP whose `script-src` has no `unsafe-inline`): `/`, a static asset, `/api/me` (401), `/api/sessions` (200), `POST /auth/signin` (200), `/admin`, `/export/bad`, `/healthz`, an unknown path (404). |
 | IT-HTTP-02 | JSON API responses have `Content-Type: application/json; charset=utf-8` and `Cache-Control: no-store`. |
 | IT-HTTP-03 | `GET /api/sessions/%E0%A4%A` → 404 `{"error":"not found"}` (not 500). `PUT /api/selections/%E0%A4%A` → 404. |
 | IT-HTTP-04 | `PUT /api/selections/1302801` with a 100 KiB body → 413 `{"error":"request body too large"}`. |
@@ -200,17 +202,17 @@ The reference sessions used repeatedly:
 
 | ID | Given / When / Then |
 |---|---|
-| IT-USE-01 | First request by A at T0 → user record `{provider:"fake", firstSeen:T0, lastSeen:T0, visits:1}` and one activity row. |
+| IT-USE-01 | A created at T0 (registration) → user record `{createdAt:T0, lastSeen:T0, visits:1}` and one activity row. An API request by A at T0 changes nothing (inside the 60 s throttle). |
 | IT-USE-02 | A at T0+30 s → no change to the record and no new activity row. |
 | IT-USE-03 | A at T0+5 min → `lastSeen` updated, `visits` still 1, one new activity row (2 total). |
 | IT-USE-04 | A at T0+5 min, then T0+21 min (16 min gap) → `visits` = 2. |
 | IT-USE-05 | Throttle interaction: requests at T0, T0+59 s and T0+16 min → visits 2 (the gap is measured from T0, the last written `lastSeen`). |
 | IT-USE-06 | `POST /api/ping` → 204 and counts as activity, exactly like any other API call. |
 | IT-USE-07 | `stats()`: users with visits 1, 3 and 5 → `{registered:3, engaged:2}`. |
-| IT-USE-08 | `GET /admin` without a cookie → 200 HTML containing `Sign in required` and a link to `/auth/fake/login?next=/admin`. |
-| IT-USE-09 | `GET /admin` as A, with `PLANNER_ADMIN_USERS=fake:b@example.com` → 403 HTML containing `Admin access required`. |
+| IT-USE-08 | `GET /admin` without a cookie → 200 HTML containing `Sign in required` and a link to `/?next=/admin`. |
+| IT-USE-09 | `GET /admin` as A, with `PLANNER_ADMIN_USERS=bob` → 403 HTML containing `Admin access required`. |
 | IT-USE-10 | `GET /admin` as B (an admin) → 200 HTML containing `Usage`, `Registered users`, the number, `Used the app 3 or more times`, and `As of Tue 10:00 Salt Lake City time.` (with clock T0). `Cache-Control: no-store`. |
-| IT-USE-11 | Admin matching is case-insensitive on the email (`PLANNER_ADMIN_USERS=fake:B@EXAMPLE.com`) but exact on the provider (`fake2:b@example.com` does not make `fake:b1` an admin). |
+| IT-USE-11 | Admin names are normalized: `PLANNER_ADMIN_USERS= Bob ,carol` makes `bob` and `carol` admins. `bobby` is not an admin. |
 | IT-USE-12 | Usage data contains no session ids, search terms or paths (inspect the stored records). |
 
 ## 13. Notices (`IT-NOT`)
@@ -219,9 +221,9 @@ Configure one notice `{id:"n1", since:T0, title:"What's new", text:"Hello"}` unl
 
 | ID | Given / When / Then |
 |---|---|
-| IT-NOT-01 | A brand-new user at T0+1 h: `GET /api/notices` → `[]` (their first request creates the user with firstSeen > since). |
-| IT-NOT-02 | A user record with firstSeen = T0-1 day: `GET /api/notices` at T0+1 h → `[{"id":"n1","title":"What's new","text":"Hello"}]`. |
-| IT-NOT-03 | A user with no prior user record, but a selection created at T0-1 h (seeded directly in the store): GET at T0+1 h → `[n1]`. |
+| IT-NOT-01 | A user created at T0+1 h: `GET /api/notices` → `[]` (`createdAt` is after `since`). |
+| IT-NOT-02 | A user with `createdAt` = T0-1 day: `GET /api/notices` at T0+1 h → `[{"id":"n1","title":"What's new","text":"Hello"}]`. |
+| IT-NOT-03 | A user with `createdAt` = T0+30 min (seeded directly in the store), but with a selection whose `createdAt` = T0-1 h: GET at T0+1 h → `[n1]`. |
 | IT-NOT-04 | After `POST /api/notices/n1/seen` → 204, a GET → `[]`. Repeating the POST → 204. |
 | IT-NOT-05 | Seen on one device means seen on all: two different session cookies for the same user id → after one POST, both see `[]`. |
 | IT-NOT-06 | `until`: with `until = T0+2 h`, a returning user at T0+3 h → `[]`. |
@@ -302,8 +304,8 @@ These test the client's state and logic in isolation: a unit or component test i
 | IT-INT-01 | **Re-import keeps marks:** A marks `1302801` (favorite) and `1239823` (interested). FEED-SERVER then removes `1302801`, and `POST /api/import` → `removed:1`. `GET /api/selections` still lists both. `GET /api/sessions` has no `1302801`. FEED-SERVER restores it and imports again → `added:1`, and the mark is effective again. |
 | IT-INT-02 | **Marks need an existing session:** after `1302801` is removed (IT-INT-01), `PUT /api/selections/1302801` → 404 `unknown session`, while `DELETE` → 204. |
 | IT-INT-03 | **Export after removal:** in the removed state, A's export includes `1302801` in `notFoundInFeeds` (FEED-SERVER no longer serves it). |
-| IT-INT-04 | **Sign-in → use → usage:** A signs in through FAKE-IDP (IT-AUTH-02), loads the app's API calls (`/api/me`, `/api/sessions`, `/api/selections`, `/api/notices`) at T0, then pings at T0+20 min → `stats()` = `{registered:1, engaged:0}` and visits = 2. |
-| IT-INT-05 | **Notice for a returning user across the sign-in flow:** the store has user `fake:a1` with firstSeen T0-2 d. Notice `since = T0-1 d`. A signs in → `GET /api/notices` → `[download-link]` → POST seen → GET → `[]`. |
+| IT-INT-04 | **Register → use → usage:** A registers through SIGNIN at T0, loads the app's API calls (`/api/me`, `/api/sessions`, `/api/selections`, `/api/notices`) at T0, then pings at T0+20 min → `stats()` = `{registered:1, engaged:0}` and visits = 2. |
+| IT-INT-05 | **Notice for a returning user across the sign-in flow:** the store has user `alice` with `createdAt` T0-2 d. Notice `since = T0-1 d`. `POST /auth/signin` as `alice` → `GET /api/notices` → `[download-link]` → POST seen → GET → `[]`. |
 | IT-INT-06 | **Token secret rotation:** after restarting with a different `PLANNER_TOKEN_SECRET`, A's old cookie → 401, and an old export link → 410. |
 | IT-INT-07 | **Scheduled refresh vs. API:** a scheduled refresh that adds a session makes it appear in the next `GET /api/sessions`, and `lastImportAt` reflects the refresh time. |
 | IT-INT-08 | **Logout and the export link:** an export link created before sign-out still works until it expires (the token is the credential). |
